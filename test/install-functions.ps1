@@ -150,9 +150,138 @@ try {
         Assert-Equal $v (Get-EnvValue $envTmp 'SQL_BACKUP_DIR') "Set-EnvValue then Get-EnvValue round-trips '$v'"
     }
     Assert-Equal 'localhost' (Get-EnvValue $envTmp 'SQL_HOST') 'other keys are untouched'
+    [IO.File]::WriteAllLines($envTmp, @('K=first', 'OTHER=1', 'export K=last'))
+    Assert-Equal 'last' (Get-EnvValue $envTmp 'K') 'the last line counts, export is allowed (like envconfig.js)'
+    Set-EnvValue $envTmp 'K' 'new'
+    Assert-Equal 'OTHER=1|K=new' ([IO.File]::ReadAllLines($envTmp) -join '|') 'Set-EnvValue leaves one line of the setting'
 } finally {
     Remove-Item -LiteralPath $envTmp -ErrorAction SilentlyContinue
 }
+
+# ---- Step 4: Get-MissingSettings / Test-KeyChangeNeedsConfirm ----
+Assert-Equal 'SQL_DATABASES' (@(Get-MissingSettings '' '' $false $false) -join ',') 'empty SQL_DATABASES is missing'
+Assert-Equal 'SQL_DATABASES' (@(Get-MissingSettings ' , ' '' $false $false) -join ',') 'only commas: SQL_DATABASES is missing'
+Assert-Equal 0 @(Get-MissingSettings 'Sales' '' $false $false).Count 'SQL_BACKUP_DIR may be empty (read from SQL Server)'
+Assert-Equal 'SQL_BACKUP_DIR' (@(Get-MissingSettings 'Sales' '' $false $true) -join ',') '-SkipSqlSetup needs SQL_BACKUP_DIR'
+Assert-Equal 'SQL_DATABASES,SQL_BACKUP_DIR' (@(Get-MissingSettings '' ' ' $false $true) -join ',') 'both missing'
+Assert-Equal 0 @(Get-MissingSettings 'Sales' 'D:\B' $false $true).Count '-SkipSqlSetup, all filled in'
+Assert-Equal 0 @(Get-MissingSettings '' '' $true $true).Count '-RestoreOnly requires no SQL settings'
+
+Assert-True (-not (Test-KeyChangeNeedsConfirm '' 'abc' $false)) 'no key before: nothing to confirm'
+Assert-True (-not (Test-KeyChangeNeedsConfirm 'abc' 'abc' $false)) 'same key: nothing to confirm'
+Assert-True (Test-KeyChangeNeedsConfirm 'abc' 'ABC' $false) 'keys are case-sensitive'
+Assert-True (Test-KeyChangeNeedsConfirm 'abc' '' $false) 'erased key must be confirmed'
+Assert-True (-not (Test-KeyChangeNeedsConfirm 'abc' 'xyz' $true)) '-RestoreOnly: another key is accepted'
+Assert-True (Test-KeyChangeNeedsConfirm 'abc' '' $true) '-RestoreOnly: an erased key must be confirmed'
+
+# ---- Initialize-EnvFile, with Notepad and the technician replaced ----
+# $NotepadSaves: what each Notepad round saves ($null = closed without saving). $Answers: typed at CHANGE.
+function Invoke-EnvFileTest([string]$Existing, [object[]]$NotepadSaves, [string[]]$Answers = @(), [switch]$RestoreOnly, [switch]$SkipSqlSetup, [switch]$CtrlC, [switch]$Delete) {
+    $InstallDir = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
+    $AppName = 'backup-manager'
+    $EnvFile = Join-Path $InstallDir 'test.env'
+    $Layout = @{ Client = '' }
+    $DefaultSqlUser = 'backup_user'
+    $t = @{ Opened = 0; Asked = 0; KeyAtQuestion = '' }
+    function Get-SqlInstanceNames { }
+    function Start-Process {
+        if ($t.Opened -ge $NotepadSaves.Count) { throw 'Notepad was opened too often' }
+        $save = $NotepadSaves[$t.Opened]
+        $t.Opened++
+        if ($null -ne $save) { [IO.File]::WriteAllText($EnvFile, $save) }
+    }
+    function Read-Host([string]$Prompt) {
+        if ($Prompt -notmatch 'CHANGE') {
+            if ($Delete) { Remove-Item -LiteralPath $EnvFile }
+            if ($CtrlC) { throw 'ctrl-c' }
+            return ''
+        }
+        $t.KeyAtQuestion = Get-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY'
+        $t.Asked++
+        return $Answers[$t.Asked - 1]
+    }
+    $script:LogFile = $null
+    $script:LogBuffer = New-Object 'System.Collections.Generic.List[string]'
+    New-Item -ItemType Directory -Path $InstallDir | Out-Null
+    try {
+        [IO.File]::WriteAllText((Join-Path $InstallDir 'backup-manager.env.template'), "SQL_DATABASES=`nBACKUP_ENCRYPTION_KEY=`n")
+        if ($Existing) { [IO.File]::WriteAllText($EnvFile, $Existing) }
+        $err = ''
+        try { Initialize-EnvFile } catch { $err = $_.Exception.Message }
+        if ($err -and -not ($CtrlC -or $Delete)) { throw $err }
+        if ($Delete) { return @{ Error = $err } }
+        return @{
+            Error = $err; Opened = $t.Opened; Asked = $t.Asked; KeyAtQuestion = $t.KeyAtQuestion
+            Text = [IO.File]::ReadAllText($EnvFile)
+            Key = Get-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY'
+            Databases = Get-EnvValue $EnvFile 'SQL_DATABASES'
+            Log = $script:LogBuffer -join "`n"
+        }
+    } finally {
+        Remove-Item -Recurse -Force $InstallDir
+    }
+}
+
+$good = "SQL_DATABASES=Sales`nSQL_USER=u`nBACKUP_ENCRYPTION_KEY=OLDKEY`n"
+$r = Invoke-EnvFileTest '' @("SQL_DATABASES=Sales`n")
+Assert-Equal 1 $r.Opened 'first install opens Notepad'
+Assert-True ($r.Log.Contains('Leave BACKUP_ENCRYPTION_KEY empty')) 'first install shows the key hint'
+$r = Invoke-EnvFileTest '' @($null, "SQL_DATABASES=Sales`n")
+Assert-Equal 2 $r.Opened 'closed without saving: Notepad opens again in the same run'
+Assert-True ($r.Log.Contains('Still empty in the settings file: SQL_DATABASES.')) 'the empty setting is named'
+$r = Invoke-EnvFileTest $good @($null)
+Assert-Equal 1 $r.Opened 'reinstall opens Notepad'
+Assert-CEqual $good $r.Text 'reinstall without a change leaves the file as it was'
+Assert-Equal 0 $r.Asked 'reinstall without a change asks nothing about the key'
+Assert-True (-not $r.Log.Contains('Leave BACKUP_ENCRYPTION_KEY empty')) 'reinstall does not say to leave the key empty'
+Assert-True ($r.Log.Contains('Settings before Notepad') -and $r.Log.Contains('Settings after Notepad')) 'settings are logged before and after'
+Assert-True ($r.Log.Contains('Warning: GOOGLE_EMAIL') -and $r.Log.Contains('Warning: HEALTHCHECK_URL')) 'empty optional settings only warn'
+$r = Invoke-EnvFileTest $good @("SQL_DATABASES=Stock`nBACKUP_ENCRYPTION_KEY=NEWKEY`n") @('')
+Assert-CEqual 'OLDKEY' $r.Key 'changed key, Enter: the old key is put back'
+Assert-Equal 'Stock' $r.Databases 'the other edits are kept'
+Assert-CEqual 'OLDKEY' $r.KeyAtQuestion 'the old key is already back while asking (Ctrl+C is safe)'
+Assert-True (-not ($r.Log.Contains('OLDKEY') -or $r.Log.Contains('NEWKEY'))) 'keys are never logged'
+$r = Invoke-EnvFileTest $good @("SQL_DATABASES=Sales`n") @('')
+Assert-CEqual 'OLDKEY' $r.Key 'deleted key line, Enter: the old key is put back'
+$r = Invoke-EnvFileTest $good @("SQL_DATABASES=Sales`nBACKUP_ENCRYPTION_KEY=NEWKEY`n") @('CHANGE')
+Assert-CEqual 'NEWKEY' $r.Key 'CHANGE accepts the new key'
+$r = Invoke-EnvFileTest $good @("SQL_DATABASES=Sales`nBACKUP_ENCRYPTION_KEY=`n") @('CHANGE')
+Assert-CEqual '' $r.Key 'CHANGE accepts an erased key (step 5 generates one)'
+$r = Invoke-EnvFileTest $good @("SQL_DATABASES=`nBACKUP_ENCRYPTION_KEY=`n", "SQL_DATABASES=Sales`nBACKUP_ENCRYPTION_KEY=`n") @('', '')
+Assert-Equal 2 $r.Asked 'the key is guarded in every Notepad round'
+Assert-CEqual 'OLDKEY' $r.Key 'the old key survives every round'
+$r = Invoke-EnvFileTest $good @("SQL_DATABASES=`nBACKUP_ENCRYPTION_KEY=NEWKEY`n") -RestoreOnly
+Assert-Equal 0 $r.Asked '-RestoreOnly: another key is accepted without asking'
+Assert-CEqual 'NEWKEY' $r.Key '-RestoreOnly: the other key is kept'
+Assert-True (-not $r.Log.Contains('HEALTHCHECK_URL is empty')) '-RestoreOnly: no HEALTHCHECK_URL warning'
+$r = Invoke-EnvFileTest $good @("BACKUP_ENCRYPTION_KEY=`n") @('') -RestoreOnly
+Assert-CEqual 'OLDKEY' $r.Key '-RestoreOnly: an erased key is put back'
+$r = Invoke-EnvFileTest $good @($null, ($good + "SQL_BACKUP_DIR=D:\B`n")) -SkipSqlSetup
+Assert-Equal 2 $r.Opened '-SkipSqlSetup: Notepad opens again until SQL_BACKUP_DIR is filled in'
+
+foreach ($dup in @("BACKUP_ENCRYPTION_KEY=OLDKEY`nBACKUP_ENCRYPTION_KEY=NEWKEY`n", "BACKUP_ENCRYPTION_KEY=OLDKEY`nexport BACKUP_ENCRYPTION_KEY=NEWKEY`n", "BACKUP_ENCRYPTION_KEY=X`nBACKUP_ENCRYPTION_KEY=`n")) {
+    $r = Invoke-EnvFileTest $good @("SQL_DATABASES=Sales`n$dup") @('')
+    Assert-Equal 1 $r.Asked 'a second key line does not bypass the guard'
+    Assert-CEqual "SQL_DATABASES=Sales BACKUP_ENCRYPTION_KEY=OLDKEY" (($r.Text -split '\r?\n' | Where-Object { $_ }) -join ' ') 'only the old key stays'
+}
+$r = Invoke-EnvFileTest $good @("SQL_DATABASES=`nBACKUP_ENCRYPTION_KEY=NEWKEY`n", "SQL_DATABASES=Sales`nBACKUP_ENCRYPTION_KEY=NEWKEY`n") @('CHANGE')
+Assert-Equal 1 $r.Asked 'after CHANGE the new key is the guarded one'
+Assert-CEqual 'NEWKEY' $r.Key 'the new key survives the second round'
+$r = Invoke-EnvFileTest $good @("SQL_DATABASES=Stock`nBACKUP_ENCRYPTION_KEY=`n") -CtrlC
+Assert-Equal 'ctrl-c' $r.Error 'Ctrl+C stops'
+Assert-CEqual 'OLDKEY' $r.Key 'Ctrl+C puts the old key back'
+Assert-Equal 'Stock' $r.Databases 'Ctrl+C keeps the other edits'
+$r = Invoke-EnvFileTest $good @($null) -Delete
+Assert-True ($r.Error.Contains('was deleted, moved or renamed')) 'a deleted settings file gives a clear message'
+# Hints on a rerun
+$r = Invoke-EnvFileTest "SQL_DATABASES=Sales`nSQL_HOST=otherbox`n" @($null)
+Assert-True (-not $r.Log.Contains('Leave SQL_BACKUP_DIR empty')) 'remote SQL_HOST: not told to leave SQL_BACKUP_DIR empty'
+Assert-True (-not $r.Log.Contains('leave both empty')) 'remote SQL_HOST: not told to leave the login empty'
+Assert-True ($r.Log.Contains('SQL_HOST=otherbox is another machine')) 'remote SQL_HOST: told what to fill in'
+$r = Invoke-EnvFileTest "SQL_DATABASES=Sales`n" @("SQL_DATABASES=Sales`nSQL_BACKUP_DIR=D:\B`n") -SkipSqlSetup
+Assert-True (-not $r.Log.Contains('Required: SQL_DATABASES')) 'SQL_DATABASES filled in: not called required'
+Assert-True (-not $r.Log.Contains('leave both empty')) '-SkipSqlSetup: not told to leave the login empty'
+Assert-True ($r.Log.Contains('Required with -SkipSqlSetup')) '-SkipSqlSetup: SQL_BACKUP_DIR hint'
 
 # ---- Test-ZipHash (reuse of a cached zip) ----
 $zipTmp = [IO.Path]::GetTempFileName()
@@ -344,7 +473,7 @@ foreach ($name in $sqlVars.Keys) {
 }
 
 # ---- Install log: secrets never reach it ----
-foreach ($k in @('SQL_PASSWORD', 'BACKUP_ENCRYPTION_KEY', 'HEALTHCHECK_URL', 'GOOGLE_CLIENT_SECRET', 'KEY')) {
+foreach ($k in @('SQL_PASSWORD', 'BACKUP_ENCRYPTION_KEY', 'BACKUP_ENCRYPTION_KEY_OLD', 'HEALTHCHECK_URL', 'GOOGLE_CLIENT_SECRET', 'KEY')) {
     Assert-True (Test-SecretSetting $k) "$k is a secret setting"
     Assert-Equal '[hidden]' (Format-LogSetting $k 'value') "$k is hidden in the log"
 }

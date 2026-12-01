@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Run in Windows PowerShell 5.1 as Administrator. Safe to run again: an update replaces only
-    the program files and keeps the settings (env file) and the Google sign-in.
+    the program files and keeps the settings (env file) and the Google sign-in. Every run opens
+    the settings file in Notepad (step 4), so it can be checked or finished.
 
 .PARAMETER Version
     Release to install, e.g. 1.2.0. Default: the latest release.
@@ -253,7 +254,7 @@ function Start-InstallLog([string]$Dir) {
 
 # Settings whose values never go to the log.
 function Test-SecretSetting([string]$Key) {
-    return [bool]($Key -match '(PASSWORD|SECRET|TOKEN|_KEY$|^KEY$|HEALTHCHECK_URL)')
+    return [bool]($Key -match '(PASSWORD|SECRET|TOKEN|_KEY|^KEY$|HEALTHCHECK_URL)')
 }
 
 # A value as the log shows it: secrets as [hidden] (empty stays empty, so the log still says whether it is set).
@@ -284,7 +285,7 @@ function Get-GrantLogLabel([string]$Result) {
 function Write-SettingsToLog([string]$Path, [string]$Title) {
     $lines = New-Object 'System.Collections.Generic.List[string]'
     foreach ($line in [IO.File]::ReadAllLines($Path)) {
-        if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=') {
+        if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=') {
             $key = $Matches[1]
             $lines.Add("  $key=$(Format-LogSetting $key (Get-EnvValue $Path $key))")
         }
@@ -364,15 +365,17 @@ function Invoke-App {
     }
 }
 
+# Reads like src/envconfig.js: the LAST line of a setting counts, "export " in front is allowed.
 function Get-EnvValue([string]$Path, [string]$Key) {
+    $value = ''
     foreach ($line in [IO.File]::ReadAllLines($Path)) {
-        if ($line -match "^\s*$Key\s*=(.*)$") {
+        if ($line -match "^\s*(?:export\s+)?$Key\s*=(.*)$") {
             $v = $Matches[1].Trim()
-            if ($v.Length -ge 2 -and "'`"``".Contains([string]$v[0]) -and $v[-1] -eq $v[0]) { return $v.Substring(1, $v.Length - 2) }
-            return $v.Trim("'").Trim('"')
+            if ($v.Length -ge 2 -and "'`"``".Contains([string]$v[0]) -and $v[-1] -eq $v[0]) { $value = $v.Substring(1, $v.Length - 2) }
+            else { $value = $v.Trim("'").Trim('"') }
         }
     }
-    return ''
+    return $value
 }
 
 # How a value is written to the env file so that src/envconfig.js reads it back unchanged:
@@ -382,20 +385,18 @@ function Format-EnvValue([string]$Value) {
     if ($Value -notmatch '#' -and $Value -notmatch '^[''"`]' -and $Value -eq $Value.Trim()) { return $Value }
     if (-not $Value.Contains("'")) { return "'$Value'" }
     if (-not $Value.Contains('`')) { return "``$Value``" }
-    throw "This value contains both ' and `` and cannot be written to the settings file: $Value"
+    throw "This value contains both ' and `` and cannot be written to the settings file."
 }
 
 function Set-EnvValue([string]$Path, [string]$Key, [string]$Value) {
     $Value = Format-EnvValue $Value
     $lines = New-Object 'System.Collections.Generic.List[string]'
     $lines.AddRange([IO.File]::ReadAllLines($Path))
+    # Only one line of the setting stays: the last one.
     $found = $false
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match "^\s*$Key\s*=") {
-            $lines[$i] = "$Key=$Value"
-            $found = $true
-            break
-        }
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        if ($lines[$i] -notmatch "^\s*(?:export\s+)?$Key\s*=") { continue }
+        if ($found) { $lines.RemoveAt($i) } else { $lines[$i] = "$Key=$Value"; $found = $true }
     }
     if (-not $found) { $lines.Add("$Key=$Value") }
     [IO.File]::WriteAllLines($Path, $lines, (New-Object System.Text.UTF8Encoding($false)))
@@ -555,39 +556,132 @@ function Install-ProgramFiles([string]$Zip) {
     if (Test-Path $old) { Remove-Item -Recurse -Force $old; Write-Log "Removed $old" }
 }
 
-function Initialize-EnvFile {
-    if (Test-Path $EnvFile) {
-        Write-Host "Keeping existing settings: $EnvFile"
-        Write-SettingsToLog $EnvFile 'Settings (secrets hidden):'
-        return
+# Required settings that are still empty: step 4 opens Notepad again until they are filled in.
+function Get-MissingSettings([string]$Databases, [string]$BackupDir, [bool]$IsRestoreOnly, [bool]$IsSkipSqlSetup) {
+    if ($IsRestoreOnly) { return }
+    if (-not ($Databases -replace '[,\s]', '')) { 'SQL_DATABASES' }
+    if ($IsSkipSqlSetup -and -not $BackupDir.Trim()) { 'SQL_BACKUP_DIR' }
+}
+
+# Must the technician confirm what happened to the encryption key in Notepad? A restore-only machine takes
+# another client's key without asking, but an erased key is never accepted silently.
+function Test-KeyChangeNeedsConfirm([string]$OldKey, [string]$NewKey, [bool]$IsRestoreOnly) {
+    if (-not $OldKey -or $OldKey -ceq $NewKey) { return $false }
+    return -not ($IsRestoreOnly -and $NewKey)
+}
+
+# After Notepad: if the encryption key was changed or erased, put the old one back unless the technician types
+# CHANGE. The old key is put back BEFORE asking, so stopping at the question (Ctrl+C) never loses it: the next
+# run would not know it any more. Returns the key now in the file. Keys are never printed or logged.
+function Confirm-KeyChange([string]$OldKey) {
+    $newKey = Get-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY'
+    if (-not (Test-KeyChangeNeedsConfirm $OldKey $newKey ([bool]$RestoreOnly))) { return $newKey }
+    Set-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY' $OldKey
+    $what = if ($newKey) { 'changed' } else { 'erased' }
+    Write-Host "BACKUP_ENCRYPTION_KEY was $what in Notepad." -ForegroundColor Red
+    Write-Host 'Backups made so far can be restored only with the OLD key.' -ForegroundColor Yellow
+    if (-not $newKey) { Write-Host 'Without a key here, the installer generates a new one in the next step.' -ForegroundColor Yellow }
+    $answer = Read-Host 'Type CHANGE to really replace the key, or press Enter to keep the old key'
+    if ($answer -eq 'CHANGE') {
+        Set-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY' $newKey
+        Write-Log "The technician typed CHANGE: BACKUP_ENCRYPTION_KEY stays $what"
+        return $newKey
     }
-    Copy-Item -Path (Join-Path $InstallDir "$AppName.env.template") -Destination $EnvFile
-    Write-Host "Created $EnvFile from the template."
+    Write-Host 'The old key is back in the settings file; your other changes are kept.' -ForegroundColor Green
+    Write-Host 'If Notepad is still open, close it without saving again.' -ForegroundColor Yellow
+    return $OldKey
+}
+
+function Get-MissingEnvSettings {
+    Get-MissingSettings (Get-EnvValue $EnvFile 'SQL_DATABASES') (Get-EnvValue $EnvFile 'SQL_BACKUP_DIR') ([bool]$RestoreOnly) ([bool]$SkipSqlSetup)
+}
+
+# Opens the settings file in Notepad on every run (first install, reinstall, update), so a technician who closed
+# it without saving only has to run the installer again. An existing file is never replaced by the template.
+function Initialize-EnvFile {
+    $existed = Test-Path -LiteralPath $EnvFile
+    if ($existed) {
+        Write-Host "Keeping existing settings: $EnvFile"
+        Write-SettingsToLog $EnvFile 'Settings before Notepad (secrets hidden):'
+    } else {
+        Copy-Item -Path (Join-Path $InstallDir "$AppName.env.template") -Destination $EnvFile
+        Write-Host "Created $EnvFile from the template."
+    }
     if ($Layout.Client) {
         Write-Host "These are the settings of client $($Layout.Client) only: its databases and its Google account." -ForegroundColor Yellow
     }
-    Write-Host 'Fill in the settings in Notepad, save (Ctrl+S) and close Notepad.' -ForegroundColor Yellow
+    if ($existed) {
+        Write-Host 'Check the settings in Notepad. Change only what is wrong; if you changed something, save (Ctrl+S). Then close Notepad.' -ForegroundColor Yellow
+    } else {
+        Write-Host 'Fill in the settings in Notepad, save (Ctrl+S) and close Notepad.' -ForegroundColor Yellow
+    }
+    $key = Get-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY'
+    # The installer fills in the SQL login and backup folder only when it prepares SQL Server on this machine.
+    $sqlHost = Get-EnvValue $EnvFile 'SQL_HOST'
+    $localSql = -not $sqlHost -or (Test-LocalSqlHost $sqlHost)
+    # The hints follow what is still empty, so they also fit a file that an earlier run left half filled in.
     if (-not $RestoreOnly) {
-        Write-Host 'Required: SQL_DATABASES (the client''s databases as shown in SSMS) and SQL_INSTANCE for a named instance.' -ForegroundColor Yellow
-        if ($SkipSqlSetup) {
-            Write-Host 'Required with -SkipSqlSetup: SQL_BACKUP_DIR, the folder SQL Server writes backups to (SSMS > server Properties > Database Settings > Backup).' -ForegroundColor Yellow
-        } else {
-            Write-Host 'Leave SQL_BACKUP_DIR empty: the installer reads the backup folder from SQL Server on this machine.' -ForegroundColor Yellow
+        if (@(Get-MissingEnvSettings) -contains 'SQL_DATABASES') {
+            Write-Host 'Required: SQL_DATABASES (the client''s databases as shown in SSMS) and SQL_INSTANCE for a named instance.' -ForegroundColor Yellow
+        }
+        if (-not (Get-EnvValue $EnvFile 'SQL_BACKUP_DIR')) {
+            if ($SkipSqlSetup) {
+                Write-Host 'Required with -SkipSqlSetup: SQL_BACKUP_DIR, the folder SQL Server writes backups to (SSMS > server Properties > Database Settings > Backup).' -ForegroundColor Yellow
+            } elseif ($localSql) {
+                Write-Host 'Leave SQL_BACKUP_DIR empty: the installer reads the backup folder from SQL Server on this machine.' -ForegroundColor Yellow
+            }
+        }
+        if (-not $localSql) {
+            Write-Host "SQL_HOST=$sqlHost is another machine: SQL_USER, SQL_PASSWORD, SQL_BACKUP_DIR and SQL_LOCAL_BACKUP_DIR must be filled in." -ForegroundColor Yellow
         }
         $instances = @(Get-SqlInstanceNames)
-        if ($instances.Count) {
+        if ($localSql -and $instances.Count) {
             Write-Host "SQL Server instances on this machine (SQL_INSTANCE): $(Format-SqlInstanceNames $instances)" -ForegroundColor Yellow
         }
     }
-    Write-Host 'Leave BACKUP_ENCRYPTION_KEY empty: a key is generated in the next step.' -ForegroundColor Yellow
-    if (-not $RestoreOnly) {
+    if ($RestoreOnly) {
+        Write-Host 'BACKUP_ENCRYPTION_KEY: the key of the client whose backups you restore.' -ForegroundColor Yellow
+    } elseif ($key) {
+        Write-Host 'Do not change BACKUP_ENCRYPTION_KEY: older backups can be restored only with this key.' -ForegroundColor Yellow
+    } else {
+        Write-Host 'Leave BACKUP_ENCRYPTION_KEY empty: a key is generated in the next step.' -ForegroundColor Yellow
+    }
+    if (-not $RestoreOnly -and -not $SkipSqlSetup -and $localSql -and -not (Get-EnvValue $EnvFile 'SQL_USER')) {
         Write-Host "SQL_USER / SQL_PASSWORD: leave both empty and the installer creates the SQL login $DefaultSqlUser," -ForegroundColor Yellow
         Write-Host '  or enter an existing SQL login and its password to use that one.' -ForegroundColor Yellow
     }
-    Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$EnvFile`"" -Wait
-    # Windows 11 Notepad may return immediately (tabs in an already open window), so ask as well.
-    Read-Host 'Press Enter when the file is saved' | Out-Null
-    Write-SettingsToLog $EnvFile 'Settings as saved by the technician (secrets hidden):'
+
+    while ($true) {
+        $answered = $false
+        try {
+            Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$EnvFile`"" -Wait
+            # Windows 11 Notepad may return immediately (tabs in an already open window), so ask as well.
+            Read-Host 'Press Enter when the file is saved and Notepad is closed' | Out-Null
+            $answered = $true
+        } finally {
+            # Ctrl+C: the next run would take a changed or erased key for the right one, so put the old one back.
+            if (-not $answered -and (Test-Path -LiteralPath $EnvFile) -and
+                (Test-KeyChangeNeedsConfirm $key (Get-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY') ([bool]$RestoreOnly))) {
+                Set-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY' $key
+            }
+        }
+        if (-not (Test-Path -LiteralPath $EnvFile)) {
+            throw "The settings file was deleted, moved or renamed. Put it back as $EnvFile before running the installer again."
+        }
+        Write-SettingsToLog $EnvFile 'Settings after Notepad (secrets hidden):'
+        $key = Confirm-KeyChange $key
+        $missing = @(Get-MissingEnvSettings)
+        if ($missing.Count -eq 0) { break }
+        Write-Host "Still empty in the settings file: $($missing -join ', ')." -ForegroundColor Red
+        Write-Host 'Notepad opens again: fill it in and save with Ctrl+S before closing (Ctrl+C here stops the installer).' -ForegroundColor Yellow
+    }
+
+    if (-not (Get-EnvValue $EnvFile 'GOOGLE_EMAIL')) {
+        Write-Host 'Warning: GOOGLE_EMAIL is empty, so the installer cannot check that the right Google account signs in.' -ForegroundColor Yellow
+    }
+    if (-not $RestoreOnly -and -not (Get-EnvValue $EnvFile 'HEALTHCHECK_URL')) {
+        Write-Host 'Warning: HEALTHCHECK_URL is empty, so nobody is alerted when the backups stop.' -ForegroundColor Yellow
+    }
 }
 
 function Initialize-EncryptionKey {
