@@ -277,7 +277,7 @@ function Format-SqlParamsForLog([hashtable]$Params) {
 # Label of a grants result line ($SqlUserGrantsInner) in the log: 'SQL Server change:' only when it changed
 # something, so a re-run that finds everything in place does not look like a change.
 function Get-GrantLogLabel([string]$Result) {
-    if ($Result -match '\b(created|remapped|GRANT|ALTER ROLE)\b') { return 'SQL Server change:' }
+    if ($Result -cmatch '\b(created|remapped|GRANT|ALTER ROLE)\b') { return 'SQL Server change:' }
     return 'SQL Server, no change:'
 }
 
