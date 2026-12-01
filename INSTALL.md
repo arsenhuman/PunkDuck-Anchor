@@ -87,6 +87,12 @@ Fill in these lines, nothing else:
 
 Leave everything else as it is. Then **save (Ctrl+S)**, **close Notepad**, go back to PowerShell and press **Enter**.
 
+Closed Notepad without saving? If `SQL_DATABASES` is empty, Notepad opens again by itself. Otherwise run the installer
+again: **it opens this file on every run**, with what was saved before.
+
+When you run the installer again, **don't touch `BACKUP_ENCRYPTION_KEY`**. If it was changed or erased, the installer
+asks: press **Enter** to keep the old key.
+
 ### Step 5/11: the encryption key
 
 A yellow box shows a long key. **This is the only time you see it.**
@@ -230,7 +236,8 @@ README, *SQL Server on another machine*.
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -ZipPath .\backup-manager-1.2.0-win-x64.zip
 ```
 
-**Update to a new version:** run the same command from section 4 again. Settings, the key and the Google sign-in
+**Update to a new version:** run the same command from section 4 again. The settings file opens in Notepad: if nothing
+has to change, close it and press **Enter**. Settings, the key and the Google sign-in
 are kept.
 
 **Restoring a backup:** see [TUTORIAL.md, Restore](TUTORIAL.md#restore).

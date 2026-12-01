@@ -156,8 +156,13 @@ The installer:
 2. Downloads the zip and its `.sha256` (or takes them from `-ZipPath`) and verifies the hash. A zip already downloaded
    by an earlier run (in `%TEMP%\backup-manager-install\`) is reused if its hash still matches.
 3. Extracts to `C:\Program Files\backup-manager\` (only the program files are replaced).
-4. If `backup-manager.env` doesn't exist, creates it from the template and opens it in **Notepad**. Fill in the lines
-   marked `FILL IN`, save, close Notepad and press Enter.
+4. If `backup-manager.env` doesn't exist, creates it from the template. Opens it in **Notepad** on **every run**
+   (reinstalls and updates too; an existing file keeps its values). Fill in or check the lines marked `FILL IN`, save,
+   close Notepad and press Enter. While `SQL_DATABASES` (with `-SkipSqlSetup` also `SQL_BACKUP_DIR`) is empty, Notepad
+   opens again; an empty `GOOGLE_EMAIL` or `HEALTHCHECK_URL` only gives a warning (`-RestoreOnly` needs no SQL settings
+   or `HEALTHCHECK_URL`). If an existing
+   `BACKUP_ENCRYPTION_KEY` was changed or erased, the old key is put back unless you type `CHANGE` (`-RestoreOnly`
+   accepts another key without asking).
 5. If `BACKUP_ENCRYPTION_KEY` is empty, generates a key, writes it into the env file, copies it to the clipboard
    and **shows it once**.
    **Store it in the company password manager** under the client, then type `SAVED`.
@@ -178,7 +183,8 @@ The installer:
 Whenever it stops, fix what it says and run it again: it keeps what you already entered and redoes only what is
 still missing.
 
-**Update:** run the installer again. It keeps the env file, the key and the Google sign-in. It refuses to update
+**Update:** run the installer again. It keeps the env file, the key and the Google sign-in, and opens the env file in
+Notepad for checking: close it and press Enter if nothing has to change. It refuses to update
 while a backup is running (any install's: the program files are shared).
 
 **Uninstall:**

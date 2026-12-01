@@ -93,6 +93,10 @@ folder).
 
 **Ctrl+S**, close Notepad, back in PowerShell press **Enter**.
 
+Closed it without saving? If `SQL_DATABASES` is empty, Notepad opens again by itself. Otherwise paste the command from
+Step 1 again: the installer **opens this file on every run**. Then don't touch `BACKUP_ENCRYPTION_KEY`; if the installer
+says it was changed or erased, press **Enter** to keep the old key.
+
 ## Step 4: Give the encryption key to the client
 
 **5/11**: a yellow box shows the key. **It's shown only once** and is already in the clipboard.
@@ -151,9 +155,8 @@ backup-manager is installed and the first backup succeeded.
 
 Check: the client's Drive has **MSSQL Backups** with the backup inside.
 
-**Red `INSTALL STOPPED`?** It says what's wrong. Fix it (settings:
-`notepad C:\ProgramData\backup-manager\backup-manager.env`) and paste the command from Step 1 again. Rerunning is
-always safe: it keeps what's done.
+**Red `INSTALL STOPPED`?** It says what's wrong. Fix it and paste the command from Step 1 again: the settings file
+opens in Notepad on every run, so fix settings there. Rerunning is always safe: it keeps what's done.
 
 ## Backups by hand
 
