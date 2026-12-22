@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { parseArgs } from 'node:util';
 import * as auth from './auth.js';
-import { downloadBackup, listBackups, runBackups } from './backup.js';
+import { cleanupLeftovers, downloadBackup, listBackups, runBackups } from './backup.js';
 import { formatChecks, runChecks } from './check.js';
 import { loadConfig } from './config.js';
 import { DriveStore } from './drive.js';
@@ -219,6 +219,7 @@ async function dispatch({ cmd, sub, opts, config, logger, out, filter, stdin, cr
         drive = await makeDrive(config, logger);
       } catch (err) {
         await heartbeat({ url, results: [], failed: 1, problem: 'No backup: the Google sign-in is missing or unreadable', logger });
+        await cleanupLeftovers({ config, logger }); // runBackups, which normally does this, is not reached
         throw err;
       }
       const { results, failed } = await runBackups({

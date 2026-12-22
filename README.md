@@ -602,6 +602,7 @@ My Drive/
 | --- | --- | --- |
 | `SQL_BACKUP_DIR/<base>.bak` | SQL Server | Deleted in `backupOne`'s `finally` |
 | `workDir/<artifact>` | `packFile` (mode 0600) | Deleted in `backupOne`'s `finally` |
+| `workDir/<base>.pending` | `backupOne`, before SQL Server writes the `.bak` | Names the two files above. Deleted with them; after a kill or power cut the next run reads it (`cleanupLeftovers`) |
 | `<data>/token.json` | `auth.writeToken` (atomic write via tmp + rename; mode 0600 on Linux, folder ACL on Windows) | Until `auth logout` |
 | `<data>/logs/backup-YYYY-MM-DD.log` | `createLogger` | 30 days (`cleanupLogs` at the start of each run) |
 | `<outDir>/<base>.bak.download` and `.partial` | `downloadBackup` | Temporary. Renamed to `<base>.bak` on success, removed on failure |
@@ -667,6 +668,8 @@ AAD        = the 13-byte header
 2. **`COPY_ONLY` stays.** Without it, this tool would break the user's existing differential and log backup chain.
 3. **One failing database must not stop the others.** Every per-DB error is caught in `runBackups`.
 4. **Local cleanup always runs**, in the `finally` of `backupOne`. That way disks don't fill up after repeated failures.
+   After a kill or power cut, `cleanupLeftovers` deletes what the `.pending` records name at the start of the next `backup`.
+   **Never delete `.bak` files by name pattern:** `SQL_BACKUP_DIR` also holds the client's own backups and downloaded files.
 5. **Never delete the newest backup.** Retention keeps a file if *any* rule keeps it (`keepLast` or `keepDays`).
 6. **Never log secrets.** Use the logger. It redacts keys that match `/pass|secret|token|authorization|api.?key|encryption.?key/`
    and scrubs `Bearer …` and `refresh_token=…` from messages. Don't `console.log` config objects.

@@ -25,13 +25,95 @@ export function selectTargets(config, { server, db } = {}) {
   return targets;
 }
 
+/** Returns true only if the file is certainly gone. */
 async function rmQuiet(file, logger) {
-  if (!file) return;
+  if (!file) return true;
   try {
+    await fs.access(path.dirname(file)); // with force, rm also "succeeds" when the whole folder (a share) is offline
     await fs.rm(file, { force: true });
+    return true;
   } catch (err) {
     logger.warn('could not remove local file', { file, error: err });
+    return false;
   }
+}
+
+// ---- Leftovers of interrupted runs ----
+// A killed process or a power cut skips the cleanup in backupOne and leaves an UNENCRYPTED .bak behind. So before
+// SQL Server creates the .bak, a record <base>.pending in the work folder names the files of this backup; the next
+// run deletes exactly those. Never search SQL_BACKUP_DIR by name instead: the client's own backups are there, and
+// files from "download" have the same name format.
+
+const PENDING_EXT = '.pending';
+const BASE_RE = /_\d{8}T\d{6}Z\.bak$/;
+/** After this long a recorded process id must belong to another program: no single database takes days. */
+const PENDING_MAX_MS = 3 * 24 * 60 * 60 * 1000;
+
+/** @param bak full path of the .bak, null once it is deleted; @param packed file name in workDir or null */
+async function writePending(file, { bak, packed }) {
+  const fh = await fs.open(file, 'w', 0o600);
+  try {
+    await fh.writeFile(JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), bak, packed }));
+    await fh.sync(); // must survive a power cut
+  } finally {
+    await fh.close();
+  }
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0); // signal 0 only tests whether the process exists
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+/** Delete the files of interrupted runs. Never throws. Returns the number of deleted files. */
+export async function cleanupLeftovers({ config, logger, isAlive = processAlive }) {
+  let names;
+  try {
+    names = (await fs.readdir(config.workDir)).filter((n) => n.endsWith(PENDING_EXT));
+  } catch (err) {
+    if (err.code !== 'ENOENT') logger.warn('cannot look for leftover backup files', { error: err });
+    return 0;
+  }
+  let deleted = 0;
+  for (const name of names) {
+    const record = path.join(config.workDir, name);
+    const base = name.slice(0, -PENDING_EXT.length);
+    try {
+      const text = await fs.readFile(record, 'utf8').catch((err) => {
+        if (err.code === 'ENOENT') return null; // that backup finished just now
+        throw err;
+      });
+      if (text === null) continue;
+      const { pid, startedAt, bak, packed } = JSON.parse(text);
+      const valid = Number.isInteger(pid) && pid > 0 && BASE_RE.test(base)
+        && (bak === null || (path.isAbsolute(bak) && path.basename(bak) === base))
+        && (packed === null || (path.basename(packed) === packed && packed.startsWith(base)));
+      if (!valid) throw new Error('unexpected content');
+      // Another backup may be running right now (by hand next to the scheduled one): leave its files alone.
+      if (pid !== process.pid && isAlive(pid) && !(Date.now() - Date.parse(startedAt) > PENDING_MAX_MS)) {
+        logger.info('files of a backup that seems to be running were left alone', { record, pid });
+        continue;
+      }
+      let gone = true;
+      for (const file of [bak, packed && path.join(config.workDir, packed)]) {
+        if (!file) continue;
+        const existed = await fs.access(file).then(() => true, (err) => err.code !== 'ENOENT');
+        if (!(await rmQuiet(file, logger))) gone = false; // keep the record and try again next time
+        else if (existed) {
+          deleted++;
+          logger.warn('deleted a leftover file of an interrupted backup', { file });
+        }
+      }
+      if (gone) await rmQuiet(record, logger);
+    } catch (err) {
+      logger.warn('could not clean up after an interrupted backup; look for an old .bak in the backup folder', { record, error: err });
+    }
+  }
+  return deleted;
 }
 
 /**
@@ -47,9 +129,12 @@ export async function backupOne({ config, server, db, sqlClient, drive, logger, 
   const name = artifactName(base, { compressed, encrypted });
   const packed = compressed || encrypted ? path.join(config.workDir, name) : null;
   const log = { server: server.name, db };
+  const pending = path.join(config.workDir, base + PENDING_EXT);
 
   try {
+    await fs.mkdir(config.workDir, { recursive: true, mode: 0o700 });
     await sqlClient.assertDatabaseOnline(db);
+    await writePending(pending, { bak: localBak, packed: packed && name });
     logger.info('backup started', { ...log, serverPath });
     await sqlClient.backup(db, serverPath);
     await sqlClient.verify(serverPath);
@@ -66,13 +151,16 @@ export async function backupOne({ config, server, db, sqlClient, drive, logger, 
 
     let upload;
     if (packed) {
-      await fs.mkdir(config.workDir, { recursive: true, mode: 0o700 });
       upload = { file: packed, ...(await packFile(localBak, packed, { compress: compressed, key: config.encryption.key })) };
     } else {
       upload = { file: localBak, ...(await hashFile(localBak)) };
     }
     // The .bak is no longer needed once packed.
-    if (packed) await rmQuiet(localBak, logger);
+    if (packed && await rmQuiet(localBak, logger)) {
+      // Only bookkeeping: a good backup must not fail because of it.
+      await writePending(pending, { bak: null, packed: name })
+        .catch((err) => logger.warn('could not update the record of this backup', { ...log, error: err }));
+    }
 
     const folderId = await drive.ensurePath([config.drive.rootFolder, server.name, db]);
     const file = await drive.uploadResumable({
@@ -102,8 +190,9 @@ export async function backupOne({ config, server, db, sqlClient, drive, logger, 
     result.durationMs = Date.now() - started;
     return result;
   } finally {
-    await rmQuiet(packed, logger);
-    await rmQuiet(localBak, logger);
+    const packedGone = await rmQuiet(packed, logger);
+    const bakGone = await rmQuiet(localBak, logger);
+    if (packedGone && bakGone) await rmQuiet(pending, logger); // otherwise the next run tries again
   }
 }
 
@@ -130,6 +219,7 @@ export async function applyRetention({ drive, folderId, retention, logger, log =
  */
 export async function runBackups({ config, drive, createSqlClient, logger, filter = {}, now }) {
   const targets = selectTargets(config, filter);
+  await cleanupLeftovers({ config, logger });
   const results = [];
   const byServer = new Map();
   for (const t of targets) {
