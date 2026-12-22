@@ -588,6 +588,12 @@ try {
     Remove-Item -Recurse -Force $pkgRoot -ErrorAction SilentlyContinue
 }
 
+# ---- Get-SqlExposureWarning ----
+Assert-True ((Get-SqlExposureWarning $false '')[0] -match 'TCP port 1433\.') 'default instance: port 1433'
+Assert-True (((Get-SqlExposureWarning $false '1500') -join ' ') -match '-Port 1500') 'the configured port is in the test command'
+Assert-True ((Get-SqlExposureWarning $true '1433')[0] -match 'IPAll') 'named instance: 1433 is only the template default'
+Assert-True ((Get-SqlExposureWarning $true '49172')[0] -match 'TCP port 49172') 'named instance with a fixed port'
+
 Write-Host ''
 if ($script:Failures) {
     Write-Host "$($script:Failures) of $($script:Count) assertions failed." -ForegroundColor Red

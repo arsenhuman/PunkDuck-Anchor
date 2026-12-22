@@ -962,6 +962,23 @@ function Get-TcpPortPlan([string]$Current, [string]$Wanted) {
     return @{ Action = 'adopt'; Port = $ports[0] }
 }
 
+# What the technician must check after step 7: TCP/IP is on (all network interfaces) and the installer never
+# touches the firewall.
+function Get-SqlExposureWarning([bool]$IsNamed, [string]$Port) {
+    $p = "$Port".Trim()
+    if (-not $p -and -not $IsNamed) { $p = '1433' }
+    if ($IsNamed -and $p -eq '1433') { $p = '' }   # the template's default, not the port of a named instance
+    $what = if ($p) { "TCP port $p" } else { 'its TCP port (SQL Server Configuration Manager > TCP/IP > IP Addresses > IPAll)' }
+    $test = if ($p) { $p } else { '<port>' }
+    return @(
+        "SECURITY: SQL Server accepts network connections on $what. The firewall was not checked or changed."
+        '  The backups connect from this machine only. SQL Server must never be reachable from the internet:'
+        '  check the Windows firewall and the router or cloud firewall (also UDP 1434, SQL Server Browser).'
+        "  Test from a computer OUTSIDE this network: Test-NetConnection <public IP> -Port $test"
+        '  It must say TcpTestSucceeded : False.'
+    )
+}
+
 # ---- SQL Server access (Windows authentication over shared memory) ----
 
 # Runs one constant T-SQL text with parameters. Strings go in as NVarChar, integers as Int.
@@ -1421,6 +1438,8 @@ function Initialize-SqlServer {
     Write-Host ''
     Write-Host 'SQL Server preparation:' -ForegroundColor Green
     foreach ($s in $summary) { Write-Host "  $s" }
+    Write-Host ''
+    foreach ($line in (Get-SqlExposureWarning $inst.IsNamed (Get-EnvValue $EnvFile 'SQL_PORT'))) { Write-Host $line -ForegroundColor Yellow }
 }
 
 # ---- What is installed on this machine (-ListClients and the end of an install) ----

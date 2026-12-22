@@ -278,7 +278,8 @@ What it does, all safe to repeat:
 6. **Settings that need a SQL Server restart:** mixed-mode authentication, TCP/IP, and, for the default instance only,
    a static TCP port (`SQL_PORT`, normally 1433). A named instance keeps its ports. If the default instance already
    uses another static port, `SQL_PORT` is changed to match instead. **Firewall rules are never changed**: the
-   program connects locally.
+   program connects locally. TCP/IP listens on every network interface, so the installer ends step 7 with a reminder
+   to check that SQL Server is not reachable from the internet.
 
 If anything in step 6 is needed, the installer lists it and asks:
 
