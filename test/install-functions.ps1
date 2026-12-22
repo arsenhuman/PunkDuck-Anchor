@@ -588,6 +588,17 @@ try {
     Remove-Item -Recurse -Force $pkgRoot -ErrorAction SilentlyContinue
 }
 
+# ---- Clear-KeyFromClipboard ----
+$script:Clip = "THEKEY`r`n"
+function Get-Clipboard([switch]$Raw) { $script:Clip }
+function Set-Clipboard($Value) { $script:Clip = $Value }
+Clear-KeyFromClipboard 'THEKEY'
+Assert-Equal ' ' $script:Clip 'the key is removed from the clipboard'
+$script:Clip = 'something else'
+Clear-KeyFromClipboard 'THEKEY'
+Assert-Equal 'something else' $script:Clip 'other clipboard content is kept'
+Remove-Item Function:\Get-Clipboard, Function:\Set-Clipboard
+
 # ---- Get-SqlExposureWarning ----
 Assert-True ((Get-SqlExposureWarning $false '')[0] -match 'TCP port 1433\.') 'default instance: port 1433'
 Assert-True (((Get-SqlExposureWarning $false '1500') -join ' ') -match '-Port 1500') 'the configured port is in the test command'

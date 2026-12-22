@@ -689,6 +689,17 @@ function Initialize-EnvFile {
     }
 }
 
+# Overwrites the clipboard if it still holds the key. Best effort: clipboard history may keep a copy.
+function Clear-KeyFromClipboard([string]$Key) {
+    try {
+        if ("$(Get-Clipboard -Raw -ErrorAction Stop)".Trim() -cne $Key) { return }
+        Set-Clipboard -Value ' ' -ErrorAction Stop
+        Write-Host 'The key was removed from the clipboard.'
+    } catch {
+        Write-Host 'Could not clear the clipboard: copy any other text now, so the key does not stay in it.' -ForegroundColor Yellow
+    }
+}
+
 function Initialize-EncryptionKey {
     if (Get-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY') { return }
     $saved = $ErrorActionPreference
@@ -720,6 +731,7 @@ function Initialize-EncryptionKey {
             $answer = Read-Host 'Type SAVED when the key is stored in the password manager'
         } until ($answer -eq 'SAVED')
     }
+    Clear-KeyFromClipboard $key
     Write-Log 'The technician typed SAVED (key stored in the password manager)'
 }
 
