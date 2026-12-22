@@ -139,6 +139,7 @@ try {
             Remove-Item -Recurse -Force $InstallDir
             Write-Host "Removed $InstallDir."
         }
+        if (Test-Path "$InstallDir.download") { Remove-Item -Recurse -Force "$InstallDir.download" }   # downloaded packages
 
         if ($Purge) {
             if (Test-Path $dataDir) {

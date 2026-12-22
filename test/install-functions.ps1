@@ -555,6 +555,39 @@ Assert-Equal 'SQL Server change:' (Get-GrantLogLabel '[u] kept; GRANT CREATE DAT
 Assert-Equal 'SQL Server, no change:' (Get-GrantLogLabel '[u] kept; already in db_backupoperator') 'nothing done is not a change'
 Assert-Equal 'SQL Server, no change:' (Get-GrantLogLabel '[dbo] kept; it is the database owner (dbo), nothing to grant') 'dbo is not a change'
 
+# ---- Get-Package: never uses a zip planted in %TEMP%, reuses only its own admin-only folder ----
+$pkgRoot = Join-Path ([IO.Path]::GetTempPath()) ('bm-pkg-test-' + [guid]::NewGuid())
+$savedTemp = $env:TEMP
+try {
+    $AppName = 'backup-manager'; $Repo = 'o/r'; $Version = '9.9.9'; $ZipPath = ''
+    $InstallDir = Join-Path $pkgRoot 'pf'
+    $env:TEMP = Join-Path $pkgRoot 'temp'
+    $planted = Join-Path (Join-Path $env:TEMP 'backup-manager-install') 'backup-manager-9.9.9-win-x64.zip'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $planted) | Out-Null
+    [IO.File]::WriteAllText($planted, 'evil')
+    [IO.File]::WriteAllText("$planted.sha256", (Get-ActualHash $planted))
+    $script:Downloads = 0
+    function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile) {
+        $script:Downloads++
+        $text = if ($Uri -like '*.sha256') { Get-ActualHash ($OutFile -replace '\.sha256$', '') } else { 'good' }
+        [IO.File]::WriteAllText($OutFile, $text)
+    }
+    $zip = Get-Package
+    Assert-Equal 'good' ([IO.File]::ReadAllText($zip)) 'a zip planted in TEMP is not installed'
+    Assert-Equal "$InstallDir.download" (Split-Path -Parent $zip) 'packages are kept next to the program folder'
+    Assert-Equal 2 $script:Downloads 'zip and .sha256 downloaded'
+    [void](Get-Package)
+    Assert-Equal 2 $script:Downloads 'the second run reuses the verified download'
+    $Version = '9.9.10'
+    [void](Get-Package)
+    Assert-Equal 'backup-manager-9.9.10-win-x64.zip,backup-manager-9.9.10-win-x64.zip.sha256' `
+        (@(Get-ChildItem "$InstallDir.download" | ForEach-Object { $_.Name } | Sort-Object) -join ',') 'packages of other versions are deleted'
+} finally {
+    $env:TEMP = $savedTemp
+    Remove-Item Function:\Invoke-WebRequest -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $pkgRoot -ErrorAction SilentlyContinue
+}
+
 Write-Host ''
 if ($script:Failures) {
     Write-Host "$($script:Failures) of $($script:Count) assertions failed." -ForegroundColor Red

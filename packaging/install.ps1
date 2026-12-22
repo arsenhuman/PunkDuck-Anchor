@@ -13,8 +13,8 @@
 .PARAMETER ZipPath
     Install from a local backup-manager-<version>-win-x64.zip instead of downloading it.
     The matching .sha256 file must be next to it.
-    Without -ZipPath, a zip this installer already downloaded to %TEMP%\backup-manager-install is reused
-    when its SHA-256 still matches, so running the installer again does not download the same version twice.
+    Without -ZipPath, a zip this installer already downloaded to C:\Program Files\backup-manager.download is
+    reused when its SHA-256 still matches, so running the installer again does not download the same version twice.
 
 .PARAMETER RestoreOnly
     Restore machine for another client's backups (see TUTORIAL.md, Restore): skip SQL Server preparation, the SQL checks,
@@ -481,7 +481,9 @@ function Test-ZipHash([string]$Zip, [string]$ShaFile) {
 function Get-Package {
     # Returns the path of a verified zip.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $tmp = Join-Path $env:TEMP "$AppName-install"
+    # Next to the program folder, where only administrators can write. Never %TEMP%: any program of this user,
+    # also without administrator rights, could leave a zip with a matching .sha256 there for us to install.
+    $tmp = "$InstallDir.download"
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
     if ($ZipPath) {
@@ -500,6 +502,9 @@ function Get-Package {
         $base = "https://github.com/$Repo/releases/download/v$($script:Version)"
         $zip = Join-Path $tmp $name
         $shaFile = "$zip.sha256"
+        # Packages of other versions are no longer needed (this folder holds only our downloads).
+        Get-ChildItem -File -Path $tmp -Filter "$AppName-*-win-x64.zip*" |
+            Where-Object { $_.Name -ne $name -and $_.Name -ne "$name.sha256" } | Remove-Item -Force
         # Reuse a zip left by an earlier run of this installer, but only if it still matches its .sha256.
         # A partial or damaged copy is simply downloaded again.
         if ((Test-Path $zip) -and (Test-Path $shaFile) -and (Test-ZipHash $zip $shaFile)) {

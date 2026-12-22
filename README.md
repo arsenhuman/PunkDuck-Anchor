@@ -154,7 +154,7 @@ The installer:
 
 1. Checks for Administrator rights and Windows 10/11 or Windows Server 2016+ x64.
 2. Downloads the zip and its `.sha256` (or takes them from `-ZipPath`) and verifies the hash. A zip already downloaded
-   by an earlier run (in `%TEMP%\backup-manager-install\`) is reused if its hash still matches.
+   by an earlier run (in `C:\Program Files\backup-manager.download\`, writable by administrators only) is reused if its hash still matches.
 3. Extracts to `C:\Program Files\backup-manager\` (only the program files are replaced).
 4. If `backup-manager.env` doesn't exist, creates it from the template. Opens it in **Notepad** on **every run**
    (reinstalls and updates too; an existing file keeps its values). Fill in or check the lines marked `FILL IN`, save,
