@@ -51,12 +51,19 @@ const PENDING_MAX_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** @param bak full path of the .bak, null once it is deleted; @param packed file name in workDir or null */
 async function writePending(file, { bak, packed }) {
-  const fh = await fs.open(file, 'w', 0o600);
+  const tmp = `${file}.tmp`; // written aside and renamed: a power cut never leaves a half-written record
   try {
-    await fh.writeFile(JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), bak, packed }));
-    await fh.sync(); // must survive a power cut
-  } finally {
-    await fh.close();
+    const fh = await fs.open(tmp, 'w', 0o600);
+    try {
+      await fh.writeFile(JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), bak, packed }));
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await fs.rename(tmp, file);
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw err;
   }
 }
 
@@ -109,6 +116,7 @@ export async function cleanupLeftovers({ config, logger, isAlive = processAlive 
         }
       }
       if (gone) await rmQuiet(record, logger);
+      else logger.warn('leftover files not deleted yet, trying again next time; if that folder no longer exists, delete the record by hand', { record });
     } catch (err) {
       logger.warn('could not clean up after an interrupted backup; look for an old .bak in the backup folder', { record, error: err });
     }

@@ -92,9 +92,20 @@ test('commands log to the daily file in the data folder', async () => {
   assert.match(log, /"msg":"list failed".*auth login/);
 });
 
-test('backup without a Google sign-in sends a failure alert', async () => {
+test('backup without a Google sign-in sends a failure alert and still deletes leftovers', async () => {
+  const { default: fs } = await import('node:fs/promises');
+  const { default: path } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
   const h = await home();
   await h.writeEnv('HEALTHCHECK_URL=https://hc-ping.com/abc\r\n');
+  // Left by a killed run; it must not wait until somebody signs in again.
+  const base = 'Sales_20261116T020000Z.bak';
+  const bak = path.join(h.dir, 'bak', base);
+  await fs.writeFile(bak, 'plain data');
+  await fs.mkdir(path.join(h.dir, 'work'), { recursive: true });
+  const pid = spawnSync(process.execPath, ['-e', '']).pid;
+  await fs.writeFile(path.join(h.dir, 'work', `${base}.pending`), JSON.stringify({ pid, startedAt: new Date().toISOString(), bak, packed: null }));
+
   const sent = [];
   const heartbeat = async (o) => { sent.push(o); };
   await assert.rejects(main(['backup'], { stdout: capture().stdout, env: h.env, heartbeat }), /auth login/);
@@ -102,6 +113,7 @@ test('backup without a Google sign-in sends a failure alert', async () => {
   assert.equal(sent[0].url, 'https://hc-ping.com/abc');
   assert.equal(sent[0].failed, 1);
   assert.match(sent[0].problem, /Google sign-in/);
+  await assert.rejects(fs.access(bak), 'the unencrypted leftover is deleted');
 });
 
 test('a broken env file is recorded in the log file too', async () => {
