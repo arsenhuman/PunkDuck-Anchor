@@ -51,7 +51,7 @@ async function home() {
 
 const okSql = () => ({
   async connect() {}, async close() {}, async serverInfo() { return { major: 15, version: '15.0', edition: 'Express Edition' }; },
-  async assertDatabaseOnline() {}, async canBackup() { return true; }, async canVerify() { return true; },
+  async assertDatabaseOnline() {}, async canBackup() { return true; }, async canVerify() { return true; }, async isSysadmin() { return false; },
 });
 
 test('check reads the env file from BACKUP_MANAGER_HOME and exits 0 only when all pass', async () => {

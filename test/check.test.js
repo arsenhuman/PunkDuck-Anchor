@@ -20,7 +20,7 @@ async function setup({ server = {}, ...over } = {}) {
   };
 }
 
-function fakeSql({ connectError, info = { major: 16, version: '16.0.1000.6', edition: 'Express Edition (64-bit)' }, dbs = { Sales: 'ONLINE', HR: 'ONLINE' }, perms = { Sales: true, HR: true }, canVerify = true } = {}) {
+function fakeSql({ connectError, info = { major: 16, version: '16.0.1000.6', edition: 'Express Edition (64-bit)' }, dbs = { Sales: 'ONLINE', HR: 'ONLINE' }, perms = { Sales: true, HR: true }, canVerify = true, sysadmin = false } = {}) {
   const calls = { closed: 0 };
   return {
     calls,
@@ -33,6 +33,7 @@ function fakeSql({ connectError, info = { major: 16, version: '16.0.1000.6', edi
         if (dbs[db] !== 'ONLINE') throw new Error(`database "${db}" is ${dbs[db]}, not ONLINE`);
       },
       async canBackup(db) { return perms[db]; },
+      async isSysadmin() { return sysadmin; },
       async canVerify() { calls.verify = (calls.verify ?? 0) + 1; if (canVerify instanceof Error) throw canVerify; return canVerify; },
     }),
   };
@@ -160,6 +161,21 @@ test('missing CREATE DATABASE in master fails "Verify permission" with the exact
   assert.match(text, /USE master; CREATE USER \[backup_user\] FOR LOGIN \[backup_user\]; GRANT CREATE DATABASE TO \[backup_user\];/);
   assert.match(text, /sql-prepare\.sql/);
   assert.match(text, /\[ OK \] Database Sales: ONLINE, BACKUP permission OK/, 'database checks still run');
+});
+
+test('a sysadmin SQL_USER (e.g. sa) gives a warning with the fix, not a failure', async () => {
+  const config = await setup({ server: { user: 'sa' } });
+  const r = await runChecks({ loadConfig: async () => config, createSqlClient: fakeSql({ sysadmin: true }).create, authStatus: signedIn });
+  assert.equal(r.ok, true, 'existing installs keep working');
+  assert.match(formatChecks(r.checks), /\[WARN\] SQL login rights: SQL_USER "sa" is a SQL Server sysadmin.*\n\s+Fix: Empty SQL_USER and SQL_PASSWORD/);
+});
+
+test('sysadmin SQL_USER on a remote SQL Server: the installer cannot create a login there, so sql-prepare.sql is the fix', async () => {
+  const config = await setup({ server: { user: 'sa', host: 'sqlbox.example' } });
+  const r = await runChecks({ loadConfig: async () => config, createSqlClient: fakeSql({ sysadmin: true }).create, authStatus: signedIn });
+  const { fix } = r.checks.find((c) => c.name === 'SQL login rights');
+  assert.match(fix, /sql-prepare\.sql/);
+  assert.doesNotMatch(fix, /run the installer/);
 });
 
 test('the fix SQL escapes "]" in the login name like QUOTENAME', () => {
