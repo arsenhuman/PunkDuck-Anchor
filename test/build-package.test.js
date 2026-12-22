@@ -18,9 +18,10 @@ test('oauth-client.json is built from the secrets, in Google desktop format', ()
 });
 
 test('bundled Node must be 22.x', () => {
-  assert.equal(nodeDistVersion({}, 'v22.23.5'), 'v22.23.5');
-  assert.equal(nodeDistVersion({ NODE_DIST_VERSION: '22.12.0' }, 'v24.0.0'), 'v22.12.0');
+  assert.equal(nodeDistVersion({}, 'v22.24.0'), 'v22.24.0');
+  assert.equal(nodeDistVersion({ NODE_DIST_VERSION: '22.25.1' }, 'v24.0.0'), 'v22.25.1');
   assert.throws(() => nodeDistVersion({}, 'v24.1.0'), /must be 22\.x/);
+  assert.throws(() => nodeDistVersion({}, 'v22.23.5'), /22\.24\.0 or newer/, 'a Node without the security fixes is not shipped');
 });
 
 test('release file names', () => {
