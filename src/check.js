@@ -69,7 +69,8 @@ export function explainSqlError(err, server = {}) {
       problem: `The TLS certificate of ${where} is not trusted (SQL Server uses a self-signed certificate by default).`,
       fix: 'For a SQL Server on this machine, use SQL_HOST=localhost and remove SQL_TRUST_SERVER_CERTIFICATE=false '
         + 'from the env file (or set it to true). For a SQL Server on another machine on the client\'s network, '
-        + 'add SQL_TRUST_SERVER_CERTIFICATE=true, or install a trusted certificate on that SQL Server.',
+        + 'install a trusted certificate on that SQL Server. SQL_TRUST_SERVER_CERTIFICATE=true also works, but then this '
+        + 'program cannot tell the real SQL Server from an impostor on the network, who would get SQL_PASSWORD.',
     };
   }
   if (/ENOTFOUND|getaddrinfo/i.test(msg)) {

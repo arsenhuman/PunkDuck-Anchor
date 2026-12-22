@@ -148,6 +148,7 @@ test('explainSqlError recognizes the SQL Express traps', () => {
   assert.match(cert.problem, /SQL Server uses a self-signed certificate by default/);
   assert.doesNotMatch(`${cert.problem} ${login.fix}`, /Express/, 'texts must not claim the server is Express');
   assert.match(cert.fix, /SQL_TRUST_SERVER_CERTIFICATE/);
+  assert.match(cert.fix, /install a trusted certificate[\s\S]*impostor/, 'the certificate comes first, trusting blindly has a warning');
   assert.match(e('getaddrinfo ENOTFOUND sqlbox', 'ESOCKET').problem, /SQL_HOST/);
   assert.match(e('something odd').problem, /SQL Server error: something odd/);
 });

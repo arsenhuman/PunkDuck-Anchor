@@ -372,8 +372,10 @@ Limits:
   the share must grant it rights, and this **only works in an Active Directory domain**. In a workgroup, SYSTEM
   can't sign in to another machine's share. `check` and the first backup during install run as you, so they can
   pass while the nightly run fails. Check the next morning's log.
-- SQL Server's certificate is self-signed by default, and a remote connection doesn't trust it automatically. Add
-  `SQL_TRUST_SERVER_CERTIFICATE=true` if `check` reports a certificate error.
+- SQL Server's certificate is self-signed by default, and a remote connection doesn't trust it automatically. If
+  `check` reports a certificate error, install a trusted certificate on that SQL Server.
+  `SQL_TRUST_SERVER_CERTIFICATE=true` also makes the error go away, but then someone on the network can pose as the
+  SQL Server and receive `SQL_PASSWORD`.
 - With no share at all (a SQL login is the only access), native `.bak` backups aren't possible.
 
 ## Settings: `backup-manager.env`
