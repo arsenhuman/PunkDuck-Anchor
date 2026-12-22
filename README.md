@@ -103,14 +103,18 @@ constant text.
 ### Healthchecks.io (per client)
 
 1. On Healthchecks.io, **Add Check** with the client's name.
-2. Set **Period = 1 day** and **Grace Time = 4 days**. The alert fires after **5 days** without a successful backup.
+2. Set **Period = 1 day** and **Grace Time = 1 day** if the server is always on: silence raises an alert after 2 days.
+   For a server that is switched off on weekends or holidays use **Grace Time = 4 days**. Failed backups alert at once
+   either way.
 3. Under **Integrations**, set who gets the alert.
 4. Put the check's ping URL (`https://hc-ping.com/<uuid>`) in the client's `HEALTHCHECK_URL`. Treat it like a
    password: anyone with the URL can send pings.
 
-After each run, the program pings the check **only if every database succeeded**. The body is a short summary
-(`3/3 OK` plus one line per database); it never contains passwords, keys or backup data. If a backup fails, the
-machine is off, or the client revoked Google access, the pings stop and Healthchecks alerts us.
+After each run, the program pings the check if every database succeeded. If any failed, or the Google sign-in is
+missing, it pings `<ping URL>/fail` and Healthchecks **alerts at once**. The body is a short summary
+(`3/3 OK` plus one line per database, failed ones as `FAILED server/database`); it never contains passwords, keys,
+error texts or backup data. If the program cannot start or read its settings, or the
+machine is off, the pings stop and Healthchecks alerts us after Period + Grace.
 The ping is best-effort (10 s timeout, 3 attempts) and never changes the backup result.
 
 ## Installing on a client machine (over RDP)
@@ -542,7 +546,7 @@ reading every file first. Everything above it describes how to *use* the tool.
 | `src/retention.js` | Pure function that decides which backups to delete | `selectForDeletion` |
 | `src/naming.js` | File names, timestamps, server-side path joining (Windows or Linux), artifact suffixes | `backupBaseName`, `joinServerPath`, `artifactName`, `parseArtifactName` |
 | `src/logger.js` | JSON-lines logger to stderr and the daily log file, secret redaction, 30-day cleanup | `createLogger`, `cleanupLogs`, `redact`, `silentLogger` |
-| `src/heartbeat.js` | Healthchecks.io ping after a fully successful run (best-effort, never throws) | `sendHeartbeat`, `buildSummary` |
+| `src/heartbeat.js` | Healthchecks.io ping after a fully successful run, `/fail` ping after a failed one (best-effort, never throws) | `sendHeartbeat`, `buildSummary` |
 | `src/format.js` | Shared formatting helpers | `fmtBytes` |
 
 ### Data flow of `backup` (one database)
@@ -568,7 +572,8 @@ selectTargets(config, {server, db})            # which (server, db) pairs; error
 `runBackups()` returns `{ results: [{server, db, ok, fileId?, name?, bytes?, deleted?, retentionError?, error?, durationMs?}], failed }`.
 The CLI exits with `1` when `failed > 0`.
 After printing the results, `cli.js` calls `sendHeartbeat({ url: config.monitoring.heartbeatUrl, results, failed })`.
-It pings only when `failed === 0` and at least one database ran.
+It sends the success ping when `failed === 0` and at least one database ran, and `<url>/fail` when `failed > 0`. When the
+Google sign-in cannot be loaded, no database is tried and `cli.js` sends the `/fail` ping itself (`problem`).
 
 ### Storage layout and metadata on Google Drive
 

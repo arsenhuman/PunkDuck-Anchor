@@ -92,6 +92,18 @@ test('commands log to the daily file in the data folder', async () => {
   assert.match(log, /"msg":"list failed".*auth login/);
 });
 
+test('backup without a Google sign-in sends a failure alert', async () => {
+  const h = await home();
+  await h.writeEnv('HEALTHCHECK_URL=https://hc-ping.com/abc\r\n');
+  const sent = [];
+  const heartbeat = async (o) => { sent.push(o); };
+  await assert.rejects(main(['backup'], { stdout: capture().stdout, env: h.env, heartbeat }), /auth login/);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, 'https://hc-ping.com/abc');
+  assert.equal(sent[0].failed, 1);
+  assert.match(sent[0].problem, /Google sign-in/);
+});
+
 test('a broken env file is recorded in the log file too', async () => {
   const { default: fs } = await import('node:fs/promises');
   const { default: path } = await import('node:path');

@@ -51,13 +51,23 @@ test('pings once on full success with a plain-text summary', async () => {
   assert.ok(!JSON.stringify(logs).includes('0f3e4b2a'));
 });
 
-test('no ping when any database failed', async () => {
-  const fetchImpl = fakeFetch([200]);
+test('a failed database sends a failure alert at once, never a success ping', async () => {
+  const fetchImpl = fakeFetch([503, 200]);
   const { logger, logs } = recorder();
-  const results = [...okResults, { server: 'prod', db: 'X', ok: false, error: 'boom' }];
-  assert.deepEqual(await sendHeartbeat({ url: URL_, results, failed: 1, logger, fetchImpl }), { sent: false, reason: 'failures' });
-  assert.equal(fetchImpl.calls.length, 0);
-  assert.ok(logs.some((l) => l.level === 'warn'));
+  const results = [...okResults, { server: 'prod', db: 'X', ok: false, error: "Login failed for user 'backup_user'" }];
+  assert.deepEqual(await sendHeartbeat({ url: URL_, results, failed: 1, logger, fetchImpl, retryDelayMs: 1 }), { sent: true });
+  assert.deepEqual(fetchImpl.calls.map((c) => c.url), [`${URL_}/fail`, `${URL_}/fail`], 'retried, and only to /fail');
+  const { body } = fetchImpl.calls[1].opts;
+  assert.match(body, /^2\/3 OK\nFAILED {2}prod\/X/);
+  assert.ok(!body.includes('backup_user'), 'SQL error text stays on the machine');
+  assert.ok(!JSON.stringify(logs).includes('0f3e4b2a'));
+});
+
+test('failure alert: a run that never reached a database, and a ping URL with a trailing slash', async () => {
+  const fetchImpl = fakeFetch([200]);
+  await sendHeartbeat({ url: `${URL_}/`, results: [], failed: 1, problem: 'No backup: x', logger: recorder().logger, fetchImpl });
+  assert.equal(fetchImpl.calls[0].url, `${URL_}/fail`);
+  assert.match(fetchImpl.calls[0].opts.body, /^No backup: x\n0\/0 OK$/);
 });
 
 test('no ping when nothing ran', async () => {
