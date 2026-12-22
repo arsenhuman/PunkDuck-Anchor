@@ -108,6 +108,24 @@ test('download detects checksum mismatch and refuses foreign files', async () =>
   await assert.rejects(downloadBackup({ config: s.config, drive: s.drive, logger: silentLogger, fileId: other.id }), /not a backup-manager backup/);
 });
 
+test('download refuses an unencrypted file when encryption is on', async () => {
+  const s = await setup({ encryption: true });
+  await runBackups({ ...s, logger: silentLogger, filter: { db: 'Sales' } });
+  // Whoever holds the Google token can upload a newer file and choose its metadata, but does not have the key.
+  const real = [...s.api.files.values()].find((f) => f.appProperties?.bmApp);
+  const forged = s.api.add({
+    ...real, id: undefined, createdTime: '2030-01-01T00:00:00Z', name: 'Sales_20300101T000000Z.bak',
+    appProperties: { bmApp: 'backup-manager', compressed: '0', encrypted: '0' },
+  }, Buffer.from('forged'));
+  const id = [...s.api.files].find(([, f]) => f === forged)[0];
+  forged.id = id;
+  const outDir = path.join(s.dir, 'out');
+  for (const pick of [{ latest: true, filter: { db: 'Sales' } }, { fileId: id }]) {
+    await assert.rejects(downloadBackup({ ...s, logger: silentLogger, ...pick, outDir }), /is not encrypted/);
+  }
+  await assert.rejects(fs.access(path.join(outDir, 'Sales_20300101T000000Z.bak')), 'nothing is written');
+});
+
 test('download of encrypted backup without key fails clearly', async () => {
   const s = await setup({ encryption: true });
   const { results } = await runBackups({ ...s, logger: silentLogger, filter: { db: 'HR' } });

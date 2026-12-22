@@ -205,6 +205,13 @@ export async function downloadBackup({ config, drive, logger, fileId, latest, fi
   const key = encrypted ? config.encryption.key : undefined;
   if (encrypted && !key) throw new Error(`backup is encrypted: set ${config.encryption.keyEnv} and encryption.enabled`);
 
+  // appProperties come from Drive and are untrusted: someone with the Google token but not the key could upload a
+  // plain file marked "not encrypted". With encryption on, only a file that decrypts with our key is a backup.
+  if (!encrypted && config.encryption.enabled) {
+    throw new Error(`refusing ${JSON.stringify(meta.name)}: it is not encrypted, but this program encrypts every backup. `
+      + 'Somebody else may have put it on Google Drive');
+  }
+
   const fileName = path.basename(baseName);
   if (!/^[A-Za-z0-9._-]+\.bak$/.test(fileName) || fileName.startsWith('.')) {
     throw new Error(`refusing unsafe backup file name from Drive: ${JSON.stringify(meta.name)}`);
