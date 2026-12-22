@@ -397,7 +397,7 @@ The template, with instructions for the technician, is
 | `BACKUP_TIME` | `02:00` | Daily start time (24-hour `HH:MM`), used by the installer for the scheduled task. Re-run the installer after changing it |
 | `KEEP_LAST` / `KEEP_DAYS` | (none) | Retention: a backup is kept if it is one of the newest `KEEP_LAST` **or** younger than `KEEP_DAYS`. The newest backup is never deleted. With neither set, nothing is deleted |
 | `HEALTHCHECK_URL` | (none: monitoring off) | Healthchecks.io ping URL, `https://` only |
-| `BACKUP_ENCRYPTION_KEY` | required | 32-byte key, base64 or hex. **Never change it** after the first backup; old backups need the old key |
+| `BACKUP_ENCRYPTION_KEY` | required | 32-byte key, base64 or hex. Don't change it after the first backup (old backups need the old key), except after a compromise: see [If a server was compromised](#if-a-server-was-compromised) |
 | `SQL_ENCRYPT` / `SQL_TRUST_SERVER_CERTIFICATE` | `true` / `true` for a SQL Server on this machine, else `false` | TLS to SQL Server (optional, not in the template). "This machine" means `SQL_HOST` is `localhost`, `127.0.0.1`, `::1`, `.`, `(local)` or the computer name. A value in the env file always wins |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (optional) |
 
@@ -437,6 +437,34 @@ alerts us. Fix: run `auth login` again.
 - The installer generates the key and shows it **once**. We store it in the **company password manager**. It also
   stays in the ACL-protected env file, because the nightly backups need it.
 - **If the key is lost, that client's backups cannot be restored.**
+- `download` refuses files that are not encrypted: they were not made by this program.
+
+## If a server was compromised
+
+An attacker with administrator rights can read the whole data folder: the SQL password, the Google sign-in and the
+encryption key. With those they can download, decrypt **and delete** the backups from anywhere, also after the server
+is wiped. Do this for the default install and for every client on the machine, in this order:
+
+1. **Cut off Google access.** The client opens <https://myaccount.google.com/permissions> and removes *PunkDuck Backup
+   Manager*. Wiping the server does not do this. If the Google password was typed on that server, change it too.
+2. **Save the old backups.** Check on Drive that they are still there. Copy the encrypted files to a place the server
+   never had access to, but don't rely on those copies alone: the program can only decrypt files it finds on Drive
+   itself. So also `download` the ones you need on a clean `-RestoreOnly` machine (the `.bak` is **not encrypted**, store
+   it safely). Keep the old encryption key in the password manager, marked with the date it was replaced.
+3. **Reinstall on a clean, patched server**, never from files copied off the old one. Leave `KEEP_LAST` and `KEEP_DAYS`
+   empty until the investigation is over; otherwise retention deletes the old, clean backups as new ones arrive.
+4. **New encryption key.** A new settings file gets one automatically. In an existing file, erase the value of
+   `BACKUP_ENCRYPTION_KEY` in Notepad and type `CHANGE` when the installer asks.
+5. **New SQL password.** With the installer's own login, empty `SQL_USER` and `SQL_PASSWORD`: the installer resets the
+   password. For any other login (a remote SQL Server, `-SkipSqlSetup`, or one the client gave you), a sysadmin runs
+   `ALTER LOGIN ... WITH PASSWORD` and you enter the new password in the env file. Also change `sa` and every other SQL
+   login used on that server.
+6. **New Healthchecks ping URL**: create a new check and delete the old one.
+7. **Restoring:** prefer a backup from before the break-in; later ones may contain the attacker's changes. Backups made
+   with the old key need the old key: use a `-RestoreOnly` install on another machine. If `list` no longer shows them
+   after the new Google sign-in, use the files saved in step 2.
+
+A new key protects new backups only. Treat the data in backups made with the old key as disclosed.
 
 ## Everyday commands
 
