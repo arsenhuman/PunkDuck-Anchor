@@ -1,8 +1,9 @@
 // Healthchecks.io heartbeat ("dead man's switch").
 //
 // After a run where EVERY selected database succeeded, we POST a short summary to the
-// configured ping URL. Any failure => no ping. Healthchecks.io alerts when pings stop
-// (configure Period = 1 day, Grace = 4 days => alert after 5 days of silence).
+// configured ping URL. After a run with failures we POST to <ping URL>/fail, and Healthchecks.io
+// alerts at once. When the program cannot run at all (machine off, task removed), the pings stop
+// and Healthchecks.io alerts after Period + Grace.
 //
 // The ping is best-effort: it never throws and never changes the backup result.
 
@@ -10,11 +11,16 @@ import { fmtBytes } from './format.js';
 
 const MAX_BODY = 10_000; // Healthchecks.io stores up to 100 kB; keep it small
 
-/** Plain-text summary of a fully successful run. Contains no secrets. */
-export function buildSummary(results) {
+/**
+ * Plain-text summary of a run. Contains no secrets: failed databases are only named, because SQL Server's
+ * messages can contain login names and paths. The details are in the log on the machine.
+ */
+export function buildSummary(results, problem) {
   const ok = results.filter((r) => r.ok);
   const lines = [
+    ...(problem ? [problem] : []),
     `${ok.length}/${results.length} OK`,
+    ...results.filter((r) => !r.ok).map((r) => `FAILED  ${r.server}/${r.db}  (see the log on the machine)`),
     ...ok.map((r) => `${r.server}/${r.db}  ${r.name}  ${fmtBytes(r.bytes)}${r.retentionError ? '  (retention failed)' : ''}`),
   ];
   const text = lines.join('\n');
@@ -30,15 +36,24 @@ function safeTarget(url) {
   }
 }
 
+/** Healthchecks.io: <ping URL>/fail reports a failure. */
+function failUrl(url) {
+  const u = new URL(url);
+  u.pathname = `${u.pathname.replace(/\/+$/, '')}/fail`;
+  return u.href;
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Success ping, or a failure alert when `failed` > 0. `problem`: what stopped a run before any database was tried.
  * @returns {Promise<{sent: boolean, reason?: string}>}
  */
 export async function sendHeartbeat({
   url,
   results,
   failed,
+  problem,
   logger,
   fetchImpl = globalThis.fetch,
   timeoutMs = 10_000,
@@ -46,20 +61,19 @@ export async function sendHeartbeat({
   retryDelayMs = 2_000,
 }) {
   if (!url) return { sent: false, reason: 'disabled' };
-  if (!results?.length) {
+  const isFailure = failed > 0;
+  if (!isFailure && !results?.length) {
     logger.warn('heartbeat not sent because no database was backed up');
     return { sent: false, reason: 'empty' };
   }
-  if (failed > 0) {
-    logger.warn('heartbeat not sent because the run had failures', { failed, total: results.length });
-    return { sent: false, reason: 'failures' };
-  }
 
-  const body = buildSummary(results);
+  const what = isFailure ? 'failure alert' : 'heartbeat';
+  const pingUrl = isFailure ? failUrl(url) : url;
+  const body = buildSummary(results ?? [], problem);
   const target = safeTarget(url);
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      const res = await fetchImpl(url, {
+      const res = await fetchImpl(pingUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain; charset=utf-8', 'User-Agent': 'backup-manager' },
         body,
@@ -67,20 +81,20 @@ export async function sendHeartbeat({
       });
       await Promise.resolve(res.body?.cancel?.()).catch(() => {}); // free the connection; we don't need the body
       if (res.ok) {
-        logger.info('heartbeat sent', { target });
+        logger.info(`${what} sent`, { target });
         return { sent: true };
       }
       if (res.status >= 400 && res.status < 500 && res.status !== 429) {
         // e.g. 404 = unknown check UUID: retrying will not help
-        logger.warn('heartbeat rejected; check HEALTHCHECK_URL', { target, status: res.status });
+        logger.warn(`${what} rejected; check HEALTHCHECK_URL`, { target, status: res.status });
         return { sent: false, reason: `http ${res.status}` };
       }
-      logger.warn('heartbeat attempt failed', { target, attempt, status: res.status });
+      logger.warn(`${what} attempt failed`, { target, attempt, status: res.status });
     } catch (err) {
-      logger.warn('heartbeat attempt failed', { target, attempt, error: err?.name === 'TimeoutError' ? 'timeout' : err?.message });
+      logger.warn(`${what} attempt failed`, { target, attempt, error: err?.name === 'TimeoutError' ? 'timeout' : err?.message });
     }
     if (attempt < attempts) await sleep(retryDelayMs * attempt);
   }
-  logger.warn('heartbeat could not be delivered; backups themselves are unaffected', { target });
+  logger.warn(isFailure ? 'failure alert could not be delivered' : 'heartbeat could not be delivered; backups themselves are unaffected', { target });
   return { sent: false, reason: 'unreachable' };
 }

@@ -6,7 +6,7 @@
 //
 // Environment:
 //   GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET   required (GitHub repository secrets in release.yml)
-//   NODE_DIST_VERSION                                    Node.js version to bundle (default: the running one, must be 22.x)
+//   NODE_DIST_VERSION                                    Node.js version to bundle (default: the running one, must be 22.24 or newer 22.x)
 //
 // Runs on Windows and Linux.
 
@@ -42,9 +42,15 @@ export function oauthClientJson(env) {
   return JSON.stringify({ installed: { client_id: id, client_secret: secret } }, null, 2) + '\n';
 }
 
+/** Oldest Node.js 22 we ship: 22.24.0 is the December 2026 security release. Raise it with every security release. */
+export const MIN_NODE_MINOR = 24;
+
 export function nodeDistVersion(env = process.env, running = process.version) {
   const v = env.NODE_DIST_VERSION ? `v${env.NODE_DIST_VERSION.replace(/^v/, '')}` : running;
   if (!/^v22\.\d+\.\d+$/.test(v)) throw new Error(`bundled Node.js must be 22.x, got ${v} (set NODE_DIST_VERSION)`);
+  if (Number(v.split('.')[1]) < MIN_NODE_MINOR) {
+    throw new Error(`bundled Node.js must be 22.${MIN_NODE_MINOR}.0 or newer (security fixes), got ${v} (set NODE_DIST_VERSION)`);
+  }
   return v;
 }
 

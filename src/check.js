@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isLocalSqlHost } from './envconfig.js';
 import { formatSqlError, MIN_SQL_MAJOR, sqlErrorNumbers } from './mssql.js';
 
 /** T-SQL identifier in brackets, as QUOTENAME() writes it. */
@@ -18,6 +19,14 @@ export function verifyGrantFix(user) {
   return 'RESTORE VERIFYONLY needs CREATE DATABASE permission in master. As a sysadmin, run in SSMS: '
     + `USE master; CREATE USER ${u} FOR LOGIN ${u}; GRANT CREATE DATABASE TO ${u}; `
     + `(skip CREATE USER if the user already exists). ${RERUN_HINT}`;
+}
+
+/** How to replace a sysadmin SQL_USER. The installer creates logins only on a SQL Server on this machine. */
+export function sysadminFix(host) {
+  const byHand = 'have the DBA create a login with sql-prepare.sql (in C:\\Program Files\\backup-manager), then enter it in SQL_USER and SQL_PASSWORD.';
+  if (!isLocalSqlHost(host)) return `Use a login with backup rights only: ${byHand}`;
+  return 'Empty SQL_USER and SQL_PASSWORD in the env file and run the installer again without -SkipSqlSetup: it creates a login '
+    + `with backup rights only. If a DBA manages this SQL Server, ${byHand}`;
 }
 
 /** The exact SQL that gives SQL_USER backup rights on one database. */
@@ -60,7 +69,8 @@ export function explainSqlError(err, server = {}) {
       problem: `The TLS certificate of ${where} is not trusted (SQL Server uses a self-signed certificate by default).`,
       fix: 'For a SQL Server on this machine, use SQL_HOST=localhost and remove SQL_TRUST_SERVER_CERTIFICATE=false '
         + 'from the env file (or set it to true). For a SQL Server on another machine on the client\'s network, '
-        + 'add SQL_TRUST_SERVER_CERTIFICATE=true, or install a trusted certificate on that SQL Server.',
+        + 'install a trusted certificate on that SQL Server. SQL_TRUST_SERVER_CERTIFICATE=true also works, but then this '
+        + 'program cannot tell the real SQL Server from an impostor on the network, who would get SQL_PASSWORD.',
     };
   }
   if (/ENOTFOUND|getaddrinfo/i.test(msg)) {
@@ -85,7 +95,7 @@ export function explainSqlError(err, server = {}) {
  *   skipSql?: boolean,    // restore-only machine: no SQL connection, databases or backup folder
  *   envFile?: string,     // only for the error hint
  * }
- * @returns {Promise<{ok: boolean, checks: {name, ok, detail?, fix?, skipped?}[]}>}
+ * @returns {Promise<{ok: boolean, checks: {name, ok, detail?, fix?, skipped?, warn?}[]}>} warn: works, but should be fixed
  */
 export async function runChecks({ loadConfig, createSqlClient, authStatus, skipAuth = false, skipSql = false, envFile }) {
   const checks = [];
@@ -163,6 +173,14 @@ async function checkSql(server, createSqlClient, checks, { add, fail }) {
     } else {
       add({ name: 'SQL connection', detail: `${where} (${label || 'unknown version'})` });
     }
+    if (await sql.isSysadmin()) {
+      add({
+        name: 'SQL login rights',
+        warn: true,
+        detail: `SQL_USER "${server.user}" is a SQL Server sysadmin: whoever reads the settings file controls the whole SQL Server`,
+        fix: sysadminFix(server.host),
+      });
+    }
     if (await sql.canVerify()) {
       add({ name: 'Verify permission', detail: 'CREATE DATABASE in master OK (needed by RESTORE VERIFYONLY)' });
     } else {
@@ -221,9 +239,9 @@ async function checkBackupFolder(server, { add, fail }) {
 export function formatChecks(checks) {
   const lines = [];
   for (const c of checks) {
-    const tag = c.skipped ? ' -- ' : c.ok ? ' OK ' : 'FAIL';
+    const tag = c.skipped ? ' -- ' : c.warn ? 'WARN' : c.ok ? ' OK ' : 'FAIL';
     lines.push(`[${tag}] ${c.name}${c.detail ? `: ${c.detail}` : ''}`);
-    if (!c.ok && c.fix) lines.push(`       Fix: ${c.fix}`);
+    if ((!c.ok || c.warn) && c.fix) lines.push(`       Fix: ${c.fix}`);
   }
   return lines.join('\n');
 }

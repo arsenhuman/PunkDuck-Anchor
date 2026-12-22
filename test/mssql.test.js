@@ -71,6 +71,12 @@ test('formatSqlError lists the preceding server messages in order', () => {
   assert.deepEqual(sqlErrorNumbers(new Error('plain')), []);
 });
 
+test('isSysadmin reads the server role', async () => {
+  const ask = async (v) => (await new MssqlClient({ host: 'h' }, { driver: fakeDriver([{ is_sysadmin: v }]).driver }).connect()).isSysadmin();
+  assert.equal(await ask(1), true);
+  assert.equal(await ask(0), false);
+});
+
 test('canVerify asks for CREATE DATABASE in master with a constant query', async () => {
   const { calls, driver } = fakeDriver([{ can_verify: 1 }]);
   const c = await new MssqlClient({ host: 'h' }, { driver }).connect();

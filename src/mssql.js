@@ -20,6 +20,8 @@ export const BACKUP_PERMISSION_SQL = "SELECT HAS_PERMS_BY_NAME(@db, 'DATABASE', 
 // RESTORE VERIFYONLY needs CREATE DATABASE permission in master (db_backupoperator is not enough).
 export const VERIFY_PERMISSION_SQL = "SELECT HAS_PERMS_BY_NAME('master', 'DATABASE', 'CREATE DATABASE') AS can_verify;";
 
+export const SYSADMIN_SQL = "SELECT IS_SRVROLEMEMBER('sysadmin') AS is_sysadmin;";
+
 export const SERVER_INFO_SQL = `SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int) AS major,
   CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)) AS version,
   CAST(SERVERPROPERTY('Edition') AS nvarchar(128)) AS edition;`;
@@ -111,6 +113,12 @@ export class MssqlClient {
   async canVerify() {
     const r = await this.pool.request().query(VERIFY_PERMISSION_SQL);
     return r.recordset?.[0]?.can_verify === 1;
+  }
+
+  /** True if the login is a SQL Server sysadmin (e.g. sa): far more than backups need. */
+  async isSysadmin() {
+    const r = await this.pool.request().query(SYSADMIN_SQL);
+    return r.recordset?.[0]?.is_sysadmin === 1;
   }
 
   /** { major, version, edition } */

@@ -13,8 +13,8 @@
 .PARAMETER ZipPath
     Install from a local backup-manager-<version>-win-x64.zip instead of downloading it.
     The matching .sha256 file must be next to it.
-    Without -ZipPath, a zip this installer already downloaded to %TEMP%\backup-manager-install is reused
-    when its SHA-256 still matches, so running the installer again does not download the same version twice.
+    Without -ZipPath, a zip this installer already downloaded to C:\Program Files\backup-manager.download is
+    reused when its SHA-256 still matches, so running the installer again does not download the same version twice.
 
 .PARAMETER RestoreOnly
     Restore machine for another client's backups (see TUTORIAL.md, Restore): skip SQL Server preparation, the SQL checks,
@@ -481,7 +481,9 @@ function Test-ZipHash([string]$Zip, [string]$ShaFile) {
 function Get-Package {
     # Returns the path of a verified zip.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $tmp = Join-Path $env:TEMP "$AppName-install"
+    # Next to the program folder, where only administrators can write. Never %TEMP%: any program of this user,
+    # also without administrator rights, could leave a zip with a matching .sha256 there for us to install.
+    $tmp = "$InstallDir.download"
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
     if ($ZipPath) {
@@ -500,6 +502,9 @@ function Get-Package {
         $base = "https://github.com/$Repo/releases/download/v$($script:Version)"
         $zip = Join-Path $tmp $name
         $shaFile = "$zip.sha256"
+        # Packages of other versions are no longer needed (this folder holds only our downloads).
+        Get-ChildItem -File -Path $tmp -Filter "$AppName-*-win-x64.zip*" |
+            Where-Object { $_.Name -ne $name -and $_.Name -ne "$name.sha256" } | Remove-Item -Force
         # Reuse a zip left by an earlier run of this installer, but only if it still matches its .sha256.
         # A partial or damaged copy is simply downloaded again.
         if ((Test-Path $zip) -and (Test-Path $shaFile) -and (Test-ZipHash $zip $shaFile)) {
@@ -684,6 +689,17 @@ function Initialize-EnvFile {
     }
 }
 
+# Overwrites the clipboard if it still holds the key. Best effort: clipboard history may keep a copy.
+function Clear-KeyFromClipboard([string]$Key) {
+    try {
+        if ("$(Get-Clipboard -Raw -ErrorAction Stop)".Trim() -cne $Key) { return }
+        Set-Clipboard -Value ' ' -ErrorAction Stop
+        Write-Host 'The key was removed from the clipboard.'
+    } catch {
+        Write-Host 'Could not clear the clipboard: copy any other text now, so the key does not stay in it.' -ForegroundColor Yellow
+    }
+}
+
 function Initialize-EncryptionKey {
     if (Get-EnvValue $EnvFile 'BACKUP_ENCRYPTION_KEY') { return }
     $saved = $ErrorActionPreference
@@ -715,6 +731,7 @@ function Initialize-EncryptionKey {
             $answer = Read-Host 'Type SAVED when the key is stored in the password manager'
         } until ($answer -eq 'SAVED')
     }
+    Clear-KeyFromClipboard $key
     Write-Log 'The technician typed SAVED (key stored in the password manager)'
 }
 
@@ -955,6 +972,23 @@ function Get-TcpPortPlan([string]$Current, [string]$Wanted) {
     if ($ports.Count -eq 0) { return @{ Action = 'set'; Port = $want } }
     if ($ports -contains $want) { return @{ Action = 'keep'; Port = $want } }
     return @{ Action = 'adopt'; Port = $ports[0] }
+}
+
+# What the technician must check after step 7: TCP/IP is on (all network interfaces) and the installer never
+# touches the firewall.
+function Get-SqlExposureWarning([bool]$IsNamed, [string]$Port) {
+    $p = "$Port".Trim()
+    if (-not $p -and -not $IsNamed) { $p = '1433' }
+    if ($IsNamed -and $p -eq '1433') { $p = '' }   # the template's default, not the port of a named instance
+    $what = if ($p) { "TCP port $p" } else { 'its TCP port (SQL Server Configuration Manager > TCP/IP > IP Addresses > IPAll)' }
+    $test = if ($p) { $p } else { '<port>' }
+    return @(
+        "SECURITY: SQL Server accepts network connections on $what. The firewall was not checked or changed."
+        '  The backups connect from this machine only. SQL Server must never be reachable from the internet:'
+        '  check the Windows firewall and the router or cloud firewall (also UDP 1434, SQL Server Browser).'
+        "  Test from a computer OUTSIDE this network: Test-NetConnection <public IP> -Port $test"
+        '  It must say TcpTestSucceeded : False.'
+    )
 }
 
 # ---- SQL Server access (Windows authentication over shared memory) ----
@@ -1416,6 +1450,8 @@ function Initialize-SqlServer {
     Write-Host ''
     Write-Host 'SQL Server preparation:' -ForegroundColor Green
     foreach ($s in $summary) { Write-Host "  $s" }
+    Write-Host ''
+    foreach ($line in (Get-SqlExposureWarning $inst.IsNamed (Get-EnvValue $EnvFile 'SQL_PORT'))) { Write-Host $line -ForegroundColor Yellow }
 }
 
 # ---- What is installed on this machine (-ListClients and the end of an install) ----

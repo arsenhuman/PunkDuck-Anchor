@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { parseArgs } from 'node:util';
 import * as auth from './auth.js';
-import { downloadBackup, listBackups, runBackups } from './backup.js';
+import { cleanupLeftovers, downloadBackup, listBackups, runBackups } from './backup.js';
 import { formatChecks, runChecks } from './check.js';
 import { loadConfig } from './config.js';
 import { DriveStore } from './drive.js';
@@ -89,7 +89,7 @@ async function makeDrive(config, logger) {
 
 /**
  * Returns the process exit code.
- * Injectable for tests: stdout, stdin, logger, env (for BACKUP_MANAGER_HOME), createSqlClient, authStatus.
+ * Injectable for tests: stdout, stdin, logger, env (for BACKUP_MANAGER_HOME), createSqlClient, authStatus, heartbeat.
  * --home <dir> overrides BACKUP_MANAGER_HOME: the scheduled task of a client installed with
  * install.ps1 -Client passes it, so no machine-wide environment variable is needed.
  */
@@ -101,6 +101,7 @@ export async function main(argv, {
   createSqlClient = (s) => new MssqlClient(s),
   authStatus = auth.status,
   openBrowser = auth.openBrowser,
+  heartbeat = sendHeartbeat,
 } = {}) {
   let parsed;
   try {
@@ -176,14 +177,14 @@ export async function main(argv, {
   }
 
   try {
-    return await dispatch({ cmd, sub, opts, config, logger, out, filter, stdin, createSqlClient, openBrowser });
+    return await dispatch({ cmd, sub, opts, config, logger, out, filter, stdin, createSqlClient, openBrowser, heartbeat });
   } catch (err) {
     logger.error(`${cmd} failed`, { error: err });
     throw err;
   }
 }
 
-async function dispatch({ cmd, sub, opts, config, logger, out, filter, stdin, createSqlClient, openBrowser }) {
+async function dispatch({ cmd, sub, opts, config, logger, out, filter, stdin, createSqlClient, openBrowser, heartbeat }) {
   switch (cmd) {
     case 'auth': {
       if (sub === 'login') {
@@ -212,7 +213,15 @@ async function dispatch({ cmd, sub, opts, config, logger, out, filter, stdin, cr
     }
 
     case 'backup': {
-      const drive = await makeDrive(config, logger);
+      const url = config.monitoring.heartbeatUrl;
+      let drive;
+      try {
+        drive = await makeDrive(config, logger);
+      } catch (err) {
+        await heartbeat({ url, results: [], failed: 1, problem: 'No backup: the Google sign-in is missing or unreadable', logger });
+        await cleanupLeftovers({ config, logger }); // runBackups, which normally does this, is not reached
+        throw err;
+      }
       const { results, failed } = await runBackups({
         config, drive, logger, filter, createSqlClient,
       });
@@ -223,7 +232,7 @@ async function dispatch({ cmd, sub, opts, config, logger, out, filter, stdin, cr
           ? `OK    ${r.server}/${r.db}  ${r.name}  ${fmtBytes(r.bytes)}  (${r.deleted} old removed)${r.retentionError ? `  [retention failed: ${r.retentionError}]` : ''}`
           : `FAIL  ${r.server}/${r.db}  ${r.error}`);
       }
-      await sendHeartbeat({ url: config.monitoring.heartbeatUrl, results, failed, logger });
+      await heartbeat({ url, results, failed, logger });
       return failed ? 1 : 0;
     }
 

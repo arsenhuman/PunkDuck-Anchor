@@ -103,14 +103,18 @@ constant text.
 ### Healthchecks.io (per client)
 
 1. On Healthchecks.io, **Add Check** with the client's name.
-2. Set **Period = 1 day** and **Grace Time = 4 days**. The alert fires after **5 days** without a successful backup.
+2. Set **Period = 1 day** and **Grace Time = 1 day** if the server is always on: silence raises an alert after 2 days.
+   For a server that is switched off on weekends or holidays use **Grace Time = 4 days**. Failed backups alert at once
+   either way.
 3. Under **Integrations**, set who gets the alert.
 4. Put the check's ping URL (`https://hc-ping.com/<uuid>`) in the client's `HEALTHCHECK_URL`. Treat it like a
    password: anyone with the URL can send pings.
 
-After each run, the program pings the check **only if every database succeeded**. The body is a short summary
-(`3/3 OK` plus one line per database); it never contains passwords, keys or backup data. If a backup fails, the
-machine is off, or the client revoked Google access, the pings stop and Healthchecks alerts us.
+After each run, the program pings the check if every database succeeded. If any failed, or the Google sign-in is
+missing, it pings `<ping URL>/fail` and Healthchecks **alerts at once**. The body is a short summary
+(`3/3 OK` plus one line per database, failed ones as `FAILED server/database`); it never contains passwords, keys,
+error texts or backup data. If the program cannot start or read its settings, or the
+machine is off, the pings stop and Healthchecks alerts us after Period + Grace.
 The ping is best-effort (10 s timeout, 3 attempts) and never changes the backup result.
 
 ## Installing on a client machine (over RDP)
@@ -154,7 +158,7 @@ The installer:
 
 1. Checks for Administrator rights and Windows 10/11 or Windows Server 2016+ x64.
 2. Downloads the zip and its `.sha256` (or takes them from `-ZipPath`) and verifies the hash. A zip already downloaded
-   by an earlier run (in `%TEMP%\backup-manager-install\`) is reused if its hash still matches.
+   by an earlier run (in `C:\Program Files\backup-manager.download\`, writable by administrators only) is reused if its hash still matches.
 3. Extracts to `C:\Program Files\backup-manager\` (only the program files are replaced).
 4. If `backup-manager.env` doesn't exist, creates it from the template. Opens it in **Notepad** on **every run**
    (reinstalls and updates too; an existing file keeps its values). Fill in or check the lines marked `FILL IN`, save,
@@ -278,7 +282,8 @@ What it does, all safe to repeat:
 6. **Settings that need a SQL Server restart:** mixed-mode authentication, TCP/IP, and, for the default instance only,
    a static TCP port (`SQL_PORT`, normally 1433). A named instance keeps its ports. If the default instance already
    uses another static port, `SQL_PORT` is changed to match instead. **Firewall rules are never changed**: the
-   program connects locally.
+   program connects locally. TCP/IP listens on every network interface, so the installer ends step 7 with a reminder
+   to check that SQL Server is not reachable from the internet.
 
 If anything in step 6 is needed, the installer lists it and asks:
 
@@ -371,8 +376,10 @@ Limits:
   the share must grant it rights, and this **only works in an Active Directory domain**. In a workgroup, SYSTEM
   can't sign in to another machine's share. `check` and the first backup during install run as you, so they can
   pass while the nightly run fails. Check the next morning's log.
-- SQL Server's certificate is self-signed by default, and a remote connection doesn't trust it automatically. Add
-  `SQL_TRUST_SERVER_CERTIFICATE=true` if `check` reports a certificate error.
+- SQL Server's certificate is self-signed by default, and a remote connection doesn't trust it automatically. If
+  `check` reports a certificate error, install a trusted certificate on that SQL Server.
+  `SQL_TRUST_SERVER_CERTIFICATE=true` also makes the error go away, but then someone on the network can pose as the
+  SQL Server and receive `SQL_PASSWORD`.
 - With no share at all (a SQL login is the only access), native `.bak` backups aren't possible.
 
 ## Settings: `backup-manager.env`
@@ -397,7 +404,7 @@ The template, with instructions for the technician, is
 | `BACKUP_TIME` | `02:00` | Daily start time (24-hour `HH:MM`), used by the installer for the scheduled task. Re-run the installer after changing it |
 | `KEEP_LAST` / `KEEP_DAYS` | (none) | Retention: a backup is kept if it is one of the newest `KEEP_LAST` **or** younger than `KEEP_DAYS`. The newest backup is never deleted. With neither set, nothing is deleted |
 | `HEALTHCHECK_URL` | (none: monitoring off) | Healthchecks.io ping URL, `https://` only |
-| `BACKUP_ENCRYPTION_KEY` | required | 32-byte key, base64 or hex. **Never change it** after the first backup; old backups need the old key |
+| `BACKUP_ENCRYPTION_KEY` | required | 32-byte key, base64 or hex. Don't change it after the first backup (old backups need the old key), except after a compromise: see [If a server was compromised](#if-a-server-was-compromised) |
 | `SQL_ENCRYPT` / `SQL_TRUST_SERVER_CERTIFICATE` | `true` / `true` for a SQL Server on this machine, else `false` | TLS to SQL Server (optional, not in the template). "This machine" means `SQL_HOST` is `localhost`, `127.0.0.1`, `::1`, `.`, `(local)` or the computer name. A value in the env file always wins |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (optional) |
 
@@ -437,6 +444,34 @@ alerts us. Fix: run `auth login` again.
 - The installer generates the key and shows it **once**. We store it in the **company password manager**. It also
   stays in the ACL-protected env file, because the nightly backups need it.
 - **If the key is lost, that client's backups cannot be restored.**
+- `download` refuses files that are not encrypted: they were not made by this program.
+
+## If a server was compromised
+
+An attacker with administrator rights can read the whole data folder: the SQL password, the Google sign-in and the
+encryption key. With those they can download, decrypt **and delete** the backups from anywhere, also after the server
+is wiped. Do this for the default install and for every client on the machine, in this order:
+
+1. **Cut off Google access.** The client opens <https://myaccount.google.com/permissions> and removes *PunkDuck Backup
+   Manager*. Wiping the server does not do this. If the Google password was typed on that server, change it too.
+2. **Save the old backups.** Check on Drive that they are still there. Copy the encrypted files to a place the server
+   never had access to, but don't rely on those copies alone: the program can only decrypt files it finds on Drive
+   itself. So also `download` the ones you need on a clean `-RestoreOnly` machine (the `.bak` is **not encrypted**, store
+   it safely). Keep the old encryption key in the password manager, marked with the date it was replaced.
+3. **Reinstall on a clean, patched server**, never from files copied off the old one. Leave `KEEP_LAST` and `KEEP_DAYS`
+   empty until the investigation is over; otherwise retention deletes the old, clean backups as new ones arrive.
+4. **New encryption key.** A new settings file gets one automatically. In an existing file, erase the value of
+   `BACKUP_ENCRYPTION_KEY` in Notepad and type `CHANGE` when the installer asks.
+5. **New SQL password.** With the installer's own login, empty `SQL_USER` and `SQL_PASSWORD`: the installer resets the
+   password. For any other login (a remote SQL Server, `-SkipSqlSetup`, or one the client gave you), a sysadmin runs
+   `ALTER LOGIN ... WITH PASSWORD` and you enter the new password in the env file. Also change `sa` and every other SQL
+   login used on that server.
+6. **New Healthchecks ping URL**: create a new check and delete the old one.
+7. **Restoring:** prefer a backup from before the break-in; later ones may contain the attacker's changes. Backups made
+   with the old key need the old key: use a `-RestoreOnly` install on another machine. If `list` no longer shows them
+   after the new Google sign-in, use the files saved in step 2.
+
+A new key protects new backups only. Treat the data in backups made with the old key as disclosed.
 
 ## Everyday commands
 
@@ -511,7 +546,7 @@ reading every file first. Everything above it describes how to *use* the tool.
 | `src/retention.js` | Pure function that decides which backups to delete | `selectForDeletion` |
 | `src/naming.js` | File names, timestamps, server-side path joining (Windows or Linux), artifact suffixes | `backupBaseName`, `joinServerPath`, `artifactName`, `parseArtifactName` |
 | `src/logger.js` | JSON-lines logger to stderr and the daily log file, secret redaction, 30-day cleanup | `createLogger`, `cleanupLogs`, `redact`, `silentLogger` |
-| `src/heartbeat.js` | Healthchecks.io ping after a fully successful run (best-effort, never throws) | `sendHeartbeat`, `buildSummary` |
+| `src/heartbeat.js` | Healthchecks.io ping after a fully successful run, `/fail` ping after a failed one (best-effort, never throws) | `sendHeartbeat`, `buildSummary` |
 | `src/format.js` | Shared formatting helpers | `fmtBytes` |
 
 ### Data flow of `backup` (one database)
@@ -537,7 +572,8 @@ selectTargets(config, {server, db})            # which (server, db) pairs; error
 `runBackups()` returns `{ results: [{server, db, ok, fileId?, name?, bytes?, deleted?, retentionError?, error?, durationMs?}], failed }`.
 The CLI exits with `1` when `failed > 0`.
 After printing the results, `cli.js` calls `sendHeartbeat({ url: config.monitoring.heartbeatUrl, results, failed })`.
-It pings only when `failed === 0` and at least one database ran.
+It sends the success ping when `failed === 0` and at least one database ran, and `<url>/fail` when `failed > 0`. When the
+Google sign-in cannot be loaded, no database is tried and `cli.js` sends the `/fail` ping itself (`problem`).
 
 ### Storage layout and metadata on Google Drive
 
@@ -566,6 +602,7 @@ My Drive/
 | --- | --- | --- |
 | `SQL_BACKUP_DIR/<base>.bak` | SQL Server | Deleted in `backupOne`'s `finally` |
 | `workDir/<artifact>` | `packFile` (mode 0600) | Deleted in `backupOne`'s `finally` |
+| `workDir/<base>.pending` | `backupOne`, before SQL Server writes the `.bak` | Names the two files above. Deleted with them; after a kill or power cut the next run reads it (`cleanupLeftovers`) |
 | `<data>/token.json` | `auth.writeToken` (atomic write via tmp + rename; mode 0600 on Linux, folder ACL on Windows) | Until `auth logout` |
 | `<data>/logs/backup-YYYY-MM-DD.log` | `createLogger` | 30 days (`cleanupLogs` at the start of each run) |
 | `<outDir>/<base>.bak.download` and `.partial` | `downloadBackup` | Temporary. Renamed to `<base>.bak` on success, removed on failure |
@@ -631,6 +668,8 @@ AAD        = the 13-byte header
 2. **`COPY_ONLY` stays.** Without it, this tool would break the user's existing differential and log backup chain.
 3. **One failing database must not stop the others.** Every per-DB error is caught in `runBackups`.
 4. **Local cleanup always runs**, in the `finally` of `backupOne`. That way disks don't fill up after repeated failures.
+   After a kill or power cut, `cleanupLeftovers` deletes what the `.pending` records name at the start of the next `backup`.
+   **Never delete `.bak` files by name pattern:** `SQL_BACKUP_DIR` also holds the client's own backups and downloaded files.
 5. **Never delete the newest backup.** Retention keeps a file if *any* rule keeps it (`keepLast` or `keepDays`).
 6. **Never log secrets.** Use the logger. It redacts keys that match `/pass|secret|token|authorization|api.?key|encryption.?key/`
    and scrubs `Bearer …` and `refresh_token=…` from messages. Don't `console.log` config objects.

@@ -27,7 +27,7 @@ Drive**, encrypted, and we get an alert if backups stop.
 **Create the Healthchecks.io check** (once per client):
 
 1. Log in to Healthchecks.io and click **Add Check**. Name it after the client.
-2. Set **Period = 1 day** and **Grace Time = 4 days**.
+2. Set **Period = 1 day** and **Grace Time = 1 day**. If the server is switched off on weekends, use **4 days**.
 3. Copy the **ping URL** (looks like `https://hc-ping.com/1234abcd-...`). Keep it for step 4.
 
 ---

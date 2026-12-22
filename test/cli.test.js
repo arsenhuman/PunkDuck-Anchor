@@ -51,7 +51,7 @@ async function home() {
 
 const okSql = () => ({
   async connect() {}, async close() {}, async serverInfo() { return { major: 15, version: '15.0', edition: 'Express Edition' }; },
-  async assertDatabaseOnline() {}, async canBackup() { return true; }, async canVerify() { return true; },
+  async assertDatabaseOnline() {}, async canBackup() { return true; }, async canVerify() { return true; }, async isSysadmin() { return false; },
 });
 
 test('check reads the env file from BACKUP_MANAGER_HOME and exits 0 only when all pass', async () => {
@@ -90,6 +90,30 @@ test('commands log to the daily file in the data folder', async () => {
   const log = await fs.readFile(path.join(h.dir, 'logs', files[0]), 'utf8');
   assert.match(log, /old log files deleted/);
   assert.match(log, /"msg":"list failed".*auth login/);
+});
+
+test('backup without a Google sign-in sends a failure alert and still deletes leftovers', async () => {
+  const { default: fs } = await import('node:fs/promises');
+  const { default: path } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const h = await home();
+  await h.writeEnv('HEALTHCHECK_URL=https://hc-ping.com/abc\r\n');
+  // Left by a killed run; it must not wait until somebody signs in again.
+  const base = 'Sales_20261116T020000Z.bak';
+  const bak = path.join(h.dir, 'bak', base);
+  await fs.writeFile(bak, 'plain data');
+  await fs.mkdir(path.join(h.dir, 'work'), { recursive: true });
+  const pid = spawnSync(process.execPath, ['-e', '']).pid;
+  await fs.writeFile(path.join(h.dir, 'work', `${base}.pending`), JSON.stringify({ pid, startedAt: new Date().toISOString(), bak, packed: null }));
+
+  const sent = [];
+  const heartbeat = async (o) => { sent.push(o); };
+  await assert.rejects(main(['backup'], { stdout: capture().stdout, env: h.env, heartbeat }), /auth login/);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, 'https://hc-ping.com/abc');
+  assert.equal(sent[0].failed, 1);
+  assert.match(sent[0].problem, /Google sign-in/);
+  await assert.rejects(fs.access(bak), 'the unencrypted leftover is deleted');
 });
 
 test('a broken env file is recorded in the log file too', async () => {

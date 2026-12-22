@@ -207,6 +207,7 @@ It recognizes these common problems:
 ## Monitoring (Healthchecks.io)
 
 - This was already implemented on `feat/healthchecks-heartbeat`, with one check per client.
+- (Changed later: failed runs alert at once, and Grace is 1 day for servers that are always on. See README.)
 - **Agreed settings: Period = 1 day, Grace = 4 days**, so an alert fires after 5 days with no successful backup.
 - The URL is set with `HEALTHCHECK_URL` in the env file. A ping is sent only when every database succeeded.
 
